@@ -6,6 +6,7 @@
  * | feedback | 插播队列快照 / 关闭 / 重播 / 播完上报 / 打断 / 上报当前会话 |
  * | set-current-session | 客户端上报"当前查看的对话"（当/当当 判定用） |
  * | set-visibility | 客户端上报"DSH Web UI 前台可见性"（决定是否发系统通知） |
+ * | appearance | 插件外观偏好（auto/light/dark；客户端据此决定是否跟随宿主主题） |
  * | auto-name | 对话自动命名（header 按钮 / agent 指令共用） |
  *
  * 跳转说明：卡片点击跳转改由 client 侧 `sessions.open` 直接完成（与侧边栏
@@ -38,6 +39,13 @@ export interface DingoRpcDeps {
   readonly setCurrentSessionId?: (id: string | undefined) => void;
   /** 上报"DSH Web UI 是否前台可见"（决定是否发系统通知）。 */
   readonly setWebVisible?: (visible: boolean) => void;
+  /**
+   * 插件外观偏好（来自配置）。
+   *
+   * client 只拿一次：`auto` 时按宿主明暗取 token，`light`/`dark` 时改用该档字面色
+   * （宿主配色异常时的逃生口）。
+   */
+  readonly appearance?: () => 'auto' | 'light' | 'dark';
   /** 诊断：宿主会话清单长什么样（仅在 dev/排查时提供）。 */
   readonly debugInventory?: () => Promise<unknown>;
   /**
@@ -79,6 +87,10 @@ export function installDingoRpc(ctx: Context, deps: DingoRpcDeps): void {
           const record = (typeof payload === 'object' && payload !== null ? payload : {}) as Record<string, unknown>;
           deps.setWebVisible?.(record.visible === true);
           return { ok: true, value: { visible: record.visible === true } };
+        }
+        case 'appearance': {
+          // 插件外观偏好：客户端只在挂载时拉一次（配置改动需重载插件生效）。
+          return { ok: true, value: { appearance: deps.appearance?.() ?? 'auto' } };
         }
         case 'sessions': {
           // 客户端（尤其窄屏浮层）补会话清单：宿主缓存 5s 一份，过旧就现拉。

@@ -62,6 +62,9 @@ export const Config = z.object({
     toneStyle: z.union(['soft', 'crisp']).default('soft'),
   }),
   enabled: z.boolean().default(true), // /dingo on|off 开关（默认开；运行时内存态，重启回默认）
+  // 插件外观：auto 跟随宿主主题（默认）；light/dark 是逃生口——宿主主题配色异常时，
+  // 固定插件自己的明暗档位（插件内全部颜色改走该档字面色，不再取宿主 token）
+  appearance: z.union(['auto', 'light', 'dark']).default('auto'),
   // 系统级通知（macOS 通知中心 / Windows toast）：其他对话的需回答/完成/失败
   // 额外发一条系统通知，点击直达对应会话（浏览器内卡片提醒不受影响）
   systemNotify: z.boolean().default(true),
@@ -73,6 +76,7 @@ export const Config = z.object({
 export function apply(ctx: Context, config: unknown): void {
   const cfg = config as {
     enabled: boolean;
+    appearance: 'auto' | 'light' | 'dark';
     feedback: {
       enabled: boolean;
       dnd: boolean;
@@ -223,6 +227,7 @@ export function apply(ctx: Context, config: unknown): void {
   // 改用插件自注册的 webServer 前缀路由，客户端 `connection.rpc.call` 不用改。
   installDingoRpc(ctx, {
     feedback,
+    appearance: () => cfg.appearance,
     setCurrentSessionId: (id: string | undefined) => {
       feedback.setActiveSession(id);
     },

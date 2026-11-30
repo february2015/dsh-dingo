@@ -7,6 +7,8 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { RpcCall } from './rpc.ts'
+import { useAppearance, useColorScheme } from './theme.ts'
+import { resolveScheme, themeVars } from './theme-palette.ts'
 
 /** AutoNameButton 注入面。 */
 export interface AutoNameButtonProps {
@@ -20,6 +22,10 @@ export function AutoNameButton({ rpc, sessionId }: AutoNameButtonProps): JSX.Ele
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const appearance = useAppearance()
+  const hostScheme = useColorScheme()
+  /** 与卡片 Rail 同一套 `--lv-fb-*` 变量（header 是独立根节点，必须自己挂）。 */
+  const vars = themeVars(resolveScheme(appearance, hostScheme), appearance !== 'auto') as unknown as React.CSSProperties
   if (!sessionId) return null
 
   /** 显示一条 3 秒后自动消失的小提示。 */
@@ -59,7 +65,7 @@ export function AutoNameButton({ rpc, sessionId }: AutoNameButtonProps): JSX.Ele
   }
 
   return (
-    <div style={styles.wrapper}>
+    <div style={{ ...styles.wrapper, ...vars }}>
       <button
         type="button"
         title="自动命名此对话"
@@ -91,9 +97,9 @@ const styles: Record<string, React.CSSProperties> = {
     minWidth: 28,
     padding: '0 6px',
     borderRadius: 999,
-    border: '1px solid rgba(120,140,180,0.35)',
-    background: 'rgba(24, 26, 32, 0.7)',
-    color: '#e8e8e8',
+    border: '1px solid var(--lv-fb-border)',
+    background: 'var(--lv-fb-surface)',
+    color: 'var(--lv-fb-text)',
     fontSize: 12,
     fontWeight: 500,
     lineHeight: 1,
@@ -109,11 +115,12 @@ const styles: Record<string, React.CSSProperties> = {
     maxWidth: 260,
     padding: '6px 10px',
     borderRadius: 8,
-    background: 'rgba(20, 22, 28, 0.97)',
-    color: '#e8e8e8',
+    border: '1px solid var(--lv-fb-border)',
+    background: 'var(--lv-fb-panel)',
+    color: 'var(--lv-fb-text)',
     fontSize: 12,
     lineHeight: 1.4,
-    boxShadow: '0 6px 20px rgba(0,0,0,0.4)',
+    boxShadow: 'var(--lv-fb-pill-shadow)',
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',

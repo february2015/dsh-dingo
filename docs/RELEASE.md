@@ -2,7 +2,9 @@
 
 > 2026-08-15 首次发布：`dsh-dingo@0.1.0`；2026-08-16 升 1.0.0（功能完整版）；
 > 2026-08 进入 2.0（会话 1:1 常驻卡片 + 自动命名）；2026-11-15 发布 **2.5.0**
-> （适配 DSH 0.2.2：自动命名恢复、草稿全量、面板交互、手机浮层拖拽/全屏、`/dingo.sessions`）。
+> （适配 DSH 0.2.2：自动命名恢复、草稿全量、面板交互、手机浮层拖拽/全屏、`/dingo.sessions`）；
+> 2026-11-30 发布 **2.6.0**（跟随宿主主题：结构色走 `--dsw-alias-*`，私有语义色两档字面色，
+> 新增 `appearance` 配置）。
 > 本文档记录完整发布流程与踩坑，方便后续发版直接照做。
 
 ## 发版流程
@@ -85,7 +87,7 @@ icon: https://raw.githubusercontent.com/february2015/dsh-dingo/main/docs/assets/
 
 ## 包信息
 
-- npm 包名：`dsh-dingo`（registry.npmjs.org，登录账号 robinwlive；latest 已升至 2.5.0）
+- npm 包名：`dsh-dingo`（registry.npmjs.org，登录账号 robinwlive；latest 已升至 2.6.0）
 - GitHub：https://github.com/february2015/dsh-dingo（**主分支策略：`main` 即发版线**。
   早期用的 `v2.0` 分支已在 2.5.0 时快进合并进 `main` 并删除，之后一律在 `main` 上提交、打 tag、推送）
 - 打包内容（`files` 字段）：`lib/`（构建产物 + 类型）、`cordis.patch.yml`、

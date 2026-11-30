@@ -18,6 +18,8 @@ import type { SessionListState } from '@deepseek-ai/dsh-client-runtime/client'
 import type { RpcCall } from './rpc.ts'
 import { resolveToneUrl, type ToneStyle } from './tones.ts'
 import type { DingoSessionSummary } from '../types.ts'
+import { useAppearance, useColorScheme } from './theme.ts'
+import { resolveScheme, themeVars } from './theme-palette.ts'
 
 /** `/dingo.feedback` 返回的插播项视图（host 形状的子集，声音层继续用）。 */
 export interface AnnouncementView {
@@ -319,12 +321,13 @@ function ensureStyles(): void {
   const style = document.createElement('style')
   style.textContent = [
     '.lv-fb__full { transition: background 0.15s ease, border-color 0.15s ease; }',
-    '.lv-fb__full:hover { filter: brightness(1.15); }',
+    // 悬停提亮按档位取值：深色提亮（1.15），浅色轻微压暗（0.97）——浅底上再提亮只会更白。
+    '.lv-fb__full:hover { filter: brightness(var(--lv-fb-hover-brightness, 1.15)); }',
     // 图钉按钮：悬停提亮，键盘 Tab 到时有明确焦点环（内联样式做不了 :hover）。
-    '.lv-fb-pin:hover { filter: brightness(1.3); }',
-    '.lv-fb-fs:hover { filter: brightness(1.3); }',
-    '.lv-fb-fs:focus-visible { outline: 2px solid #60a5fa; outline-offset: 1px; }',
-    '.lv-fb-pin:focus-visible { outline: 2px solid #f59e0b; outline-offset: 1px; }',
+    '.lv-fb-pin:hover { filter: brightness(var(--lv-fb-hover-brightness, 1.3)); }',
+    '.lv-fb-fs:hover { filter: brightness(var(--lv-fb-hover-brightness, 1.3)); }',
+    '.lv-fb-fs:focus-visible { outline: 2px solid var(--lv-fb-brand, #60a5fa); outline-offset: 1px; }',
+    '.lv-fb-pin:focus-visible { outline: 2px solid var(--lv-fb-warn, #f59e0b); outline-offset: 1px; }',
     '@keyframes lv-fb-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
     '@keyframes lv-fb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }',
     '@keyframes lv-fb-border-pulse { 0%, 100% { box-shadow: 0 0 4px var(--lv-fb-pulse-color, transparent); } 50% { box-shadow: 0 0 14px var(--lv-fb-pulse-color, transparent); } }',
@@ -512,6 +515,14 @@ function readStoredCurrentSessionCached(): string | undefined {
  * 紧凑统计 Rail：内嵌只显示一个统计胶囊，悬停/点击弹出详细卡片面板。
  */
 export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessions, getDraftBySession, wide, variant = 'footer' }: SessionCardRailCompactProps): JSX.Element | null {
+  /** 宿主明暗（0.2+ 读 theme 服务；旧宿主降级看 body 属性）+ 插件级外观偏好。 */
+  const hostScheme = useColorScheme()
+  const appearance = useAppearance()
+  const scheme = resolveScheme(appearance, hostScheme)
+  /** 配置强制 light/dark 时完全脱离宿主 token（见 theme-palette 注释）。 */
+  const forced = appearance !== 'auto'
+  /** 挂在根节点上的 `--lv-fb-*`：胶囊、面板、卡片全部从这里取色。 */
+  const vars = themeVars(scheme, forced) as unknown as React.CSSProperties
   const [snapshot, setSnapshot] = useState<FeedbackSnapshotView | undefined>(undefined)
   /**
    * 当前打开的对话（上报 host 用于"当前对话当/当当"判定 + 卡片上的「当前」标签）。
@@ -1094,7 +1105,15 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
   const priority = errors > 0 ? 'error' : questions > 0 ? 'question' : answers > 0 ? 'answered' : otherDraftCount > 0 ? 'draft' : undefined
   const priorityCount = priority === 'draft' ? otherDraftCount : needsTotal
 
-  const priorityColor = priority === 'error' ? '#ef4444' : priority === 'question' ? '#f59e0b' : priority === 'draft' ? '#a855f7' : priority === 'answered' ? '#22c55e' : undefined
+  const priorityColor = priority === 'error'
+    ? 'var(--lv-fb-error)'
+    : priority === 'question'
+      ? 'var(--lv-fb-warn)'
+      : priority === 'draft'
+        ? 'var(--lv-fb-draft)'
+        : priority === 'answered'
+          ? 'var(--lv-fb-success)'
+          : undefined
   const pulse = priority ? 'lv-fb-pulse 1s ease-in-out infinite' : undefined
   // 呼吸动画与辉光脉动叠加：异常档更快更猛，其余优先级普通档。
   const breathing = priority === 'error'
@@ -1137,7 +1156,7 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
     ...(wide === false || floating ? styles.summaryRail : styles.summaryBar),
     ...(floating
       ? {
-          boxShadow: '0 6px 20px rgba(0,0,0,0.45)',
+          boxShadow: 'var(--lv-fb-pill-shadow)',
           backdropFilter: 'blur(8px)',
           // 触摸拖拽必需：否则 pointermove 会被浏览器当成滚动/缩放吃掉。
           touchAction: 'none',
@@ -1152,7 +1171,7 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
     ...(priorityColor
       ? {
           borderColor: priorityColor,
-          boxShadow: `0 0 10px ${priorityColor}`,
+          boxShadow: `0 0 10px color-mix(in oklab, ${priorityColor} 65%, transparent)`,
           animation: breathing,
           ['--lv-fb-pulse-color' as string]: priorityColor,
         }
@@ -1161,6 +1180,7 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
 
   const railStyle: React.CSSProperties = {
     ...styles.rail,
+    ...vars,
     // 展开态占满整行（配合 flexWrap 换行），右缘只留 4px 空隙防贴边；
     // 折叠 rail 时 foot 区居中，不右挤；浮层则按自身内容宽。
     width: floating ? 'auto' : wide === false ? undefined : 'calc(100% - 4px)',
@@ -1475,19 +1495,29 @@ function DetailedCard({
   )
 }
 
-/** 状态 → 卡片边框/背景色（不同颜色便于区分）。 */
+/**
+ * 状态 → 卡片边框/背景色。
+ *
+ * 语义色一律取宿主 token（异常红 / 疑问橙 / 成功绿 / 执行中蓝），背景用
+ * `color-mix` 把语义色按比例调进面板色——深浅主题、Bloom 各种变体都自动跟着走，
+ * 不再写死"深色玻璃卡片"。
+ * @param status - 卡片状态。
+ * @returns 边框/背景样式。
+ */
 function statusCardStyle(status: SessionCardStatus): React.CSSProperties {
-  switch (status) {
-    case 'running':
-      return { borderColor: 'rgba(96,165,250,0.55)', background: 'rgba(30,41,59,0.92)' }
-    case 'answered':
-      return { borderColor: 'rgba(34,197,94,0.55)', background: 'rgba(20,50,35,0.92)' }
-    case 'question':
-      return { borderColor: 'rgba(245,158,11,0.6)', background: 'rgba(60,45,20,0.92)' }
-    case 'error':
-      return { borderColor: 'rgba(239,68,68,0.6)', background: 'rgba(60,25,25,0.92)' }
-    default:
-      return { borderColor: 'rgba(156,163,175,0.4)', background: 'rgba(40,42,48,0.92)' }
+  const tone = status === 'running'
+    ? 'var(--lv-fb-brand)'
+    : status === 'answered'
+      ? 'var(--lv-fb-success)'
+      : status === 'question'
+        ? 'var(--lv-fb-warn)'
+        : status === 'error'
+          ? 'var(--lv-fb-error)'
+          : undefined
+  if (tone === undefined) return { borderColor: 'var(--lv-fb-border)', background: 'var(--lv-fb-panel)' }
+  return {
+    borderColor: `color-mix(in oklab, ${tone} 55%, transparent)`,
+    background: `color-mix(in oklab, ${tone} 12%, var(--lv-fb-panel))`,
   }
 }
 
@@ -1496,15 +1526,17 @@ function bucketCardStyle(
   bucket: 'error' | 'question' | 'draft' | 'answered' | 'waiting' | 'intermediate' | 'running' | 'normal' | undefined,
   fallback: SessionCardStatus,
 ): React.CSSProperties {
-  switch (bucket) {
-    case 'draft':
-      return { borderColor: 'rgba(168,85,247,0.7)', background: 'rgba(60,30,70,0.92)' }
-    case 'waiting':
-      return { borderColor: 'rgba(20,184,166,0.7)', background: 'rgba(15,55,50,0.92)' }
-    case 'intermediate':
-      return { borderColor: 'rgba(34,211,238,0.6)', background: 'rgba(15,45,60,0.92)' }
-    default:
-      return statusCardStyle(bucket ?? fallback)
+  if (bucket === 'draft') return tinted('var(--lv-fb-draft)', 65)
+  if (bucket === 'waiting') return tinted('var(--lv-fb-waiting)', 65)
+  if (bucket === 'intermediate') return tinted('var(--lv-fb-intermediate)', 60)
+  return statusCardStyle(bucket ?? fallback)
+}
+
+/** 把语义色按比例调进面板色（边框实一点、底色淡一点）。 */
+function tinted(tone: string, borderPercent: number): React.CSSProperties {
+  return {
+    borderColor: `color-mix(in oklab, ${tone} ${borderPercent}%, transparent)`,
+    background: `color-mix(in oklab, ${tone} 14%, var(--lv-fb-panel))`,
   }
 }
 
@@ -1528,9 +1560,9 @@ const styles: Record<string, React.CSSProperties> = {
     minWidth: 0,
     padding: '0 12px',
     borderRadius: 10,
-    border: '1px solid rgba(120,140,180,0.35)',
-    background: 'rgba(24, 26, 32, 0.7)',
-    color: '#e8e8e8',
+    border: '1px solid var(--lv-fb-border)',
+    background: 'var(--lv-fb-surface)',
+    color: 'var(--lv-fb-text)',
     fontSize: 13,
     lineHeight: 1,
     cursor: 'pointer',
@@ -1554,9 +1586,9 @@ const styles: Record<string, React.CSSProperties> = {
     minWidth: 24,
     padding: '0 6px',
     borderRadius: 999,
-    border: '1px solid rgba(120,140,180,0.35)',
-    background: 'rgba(24, 26, 32, 0.7)',
-    color: '#e8e8e8',
+    border: '1px solid var(--lv-fb-border)',
+    background: 'var(--lv-fb-surface)',
+    color: 'var(--lv-fb-text)',
     fontSize: 12,
     lineHeight: 1,
     cursor: 'pointer',
@@ -1566,7 +1598,7 @@ const styles: Record<string, React.CSSProperties> = {
   barHint: {
     marginLeft: 'auto',
     fontSize: 12,
-    color: '#9aa3b2',
+    color: 'var(--lv-fb-text-dim)',
     opacity: 0.75,
     whiteSpace: 'nowrap',
   },
@@ -1577,7 +1609,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '14px 10px',
     textAlign: 'center',
     fontSize: 12,
-    color: '#9aa3b2',
+    color: 'var(--lv-fb-text-dim)',
   },
   /** 面板顶栏：会话数 + 锁定开关。 */
   panelHeader: {
@@ -1590,7 +1622,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   panelHint: {
     fontSize: 11,
-    color: '#9aa3b2',
+    color: 'var(--lv-fb-text-dim)',
   },
   /** 药丸右端的全屏按钮（浮层专用，叠在药丸上）。 */
   fullscreen: {
@@ -1606,8 +1638,8 @@ const styles: Record<string, React.CSSProperties> = {
     padding: 0,
     borderRadius: 999,
     border: 'none',
-    background: 'rgba(148,163,184,0.18)',
-    color: '#cbd5e1',
+    background: 'color-mix(in oklab, var(--lv-fb-text-dim) 18%, transparent)',
+    color: 'var(--lv-fb-text-dim)',
     lineHeight: 0,
     cursor: 'pointer',
     zIndex: 1,
@@ -1623,9 +1655,9 @@ const styles: Record<string, React.CSSProperties> = {
     padding: 0,
     borderRadius: 999,
     // 未锁定也要一眼看见：边框/图标都比原来的淡灰亮一档（深浅两套主题下都清楚）。
-    border: '1px solid rgba(148,163,184,0.85)',
-    background: 'rgba(148,163,184,0.12)',
-    color: '#cbd5e1',
+    border: '1px solid var(--lv-fb-border-strong)',
+    background: 'color-mix(in oklab, var(--lv-fb-text-dim) 12%, transparent)',
+    color: 'var(--lv-fb-text-dim)',
     lineHeight: 0,
     cursor: 'pointer',
   },
@@ -1636,9 +1668,9 @@ const styles: Record<string, React.CSSProperties> = {
    * 和状态色板里的疑问橙同源（#f59e0b），一眼能看出面板不会自己走。
    */
   lockOn: {
-    borderColor: 'rgba(245,158,11,0.75)',
-    background: 'rgba(245,158,11,0.18)',
-    color: '#f59e0b',
+    borderColor: 'color-mix(in oklab, var(--lv-fb-warn) 75%, transparent)',
+    background: 'color-mix(in oklab, var(--lv-fb-warn) 15%, transparent)',
+    color: 'var(--lv-fb-warn)',
   },
   dot: {
     display: 'inline-block',
@@ -1648,21 +1680,21 @@ const styles: Record<string, React.CSSProperties> = {
     flex: 'none',
   },
   dotNormal: {
-    background: '#9ca3af',
+    background: 'var(--lv-fb-idle)',
   },
   dotWaiting: {
-    background: '#14b8a6',
+    background: 'var(--lv-fb-waiting)',
   },
   dotIntermediate: {
-    background: '#22d3ee',
+    background: 'var(--lv-fb-intermediate)',
   },
   spinner: {
     display: 'inline-block',
     width: 10,
     height: 10,
     borderRadius: '50%',
-    border: '2px solid rgba(120,140,180,0.4)',
-    borderTopColor: '#60a5fa',
+    border: '2px solid color-mix(in oklab, var(--lv-fb-text-dim) 40%, transparent)',
+    borderTopColor: 'var(--lv-fb-brand)',
     animation: 'lv-fb-spin 0.8s linear infinite',
     boxSizing: 'border-box',
     flex: 'none',
@@ -1670,7 +1702,7 @@ const styles: Record<string, React.CSSProperties> = {
   count: {
     fontSize: 13,
     fontWeight: 600,
-    color: '#e8e8e8',
+    color: 'var(--lv-fb-text)',
     lineHeight: 1,
   },
   panel: {
@@ -1689,8 +1721,8 @@ const styles: Record<string, React.CSSProperties> = {
     // 无内边距：卡片撑满到面板边缘，与状态框完全同宽（卡片自身带内边距）。
     padding: 0,
     borderRadius: 10,
-    background: 'rgba(20, 22, 28, 0.97)',
-    boxShadow: '0 -8px 30px rgba(0,0,0,0.45)',
+    background: 'var(--lv-fb-panel)',
+    boxShadow: 'var(--lv-fb-panel-shadow)',
   },
   full: {
     position: 'relative',
@@ -1702,7 +1734,7 @@ const styles: Record<string, React.CSSProperties> = {
     minWidth: 0,
     minHeight: 56,
     boxSizing: 'border-box',
-    color: '#e8e8e8',
+    color: 'var(--lv-fb-text)',
     borderRadius: 8,
     padding: '8px 10px',
     fontSize: 13,
@@ -1719,7 +1751,7 @@ const styles: Record<string, React.CSSProperties> = {
     bottom: 8,
     width: 4,
     borderRadius: 2,
-    background: '#60a5fa',
+    background: 'var(--lv-fb-brand)',
   },
   currentTag: {
     position: 'absolute',
@@ -1727,8 +1759,8 @@ const styles: Record<string, React.CSSProperties> = {
     right: 26,
     fontSize: 10,
     fontWeight: 600,
-    color: '#60a5fa',
-    background: 'rgba(96,165,250,0.15)',
+    color: 'var(--lv-fb-brand)',
+    background: 'color-mix(in oklab, var(--lv-fb-brand) 15%, transparent)',
     padding: '1px 5px',
     borderRadius: 4,
     pointerEvents: 'none',
@@ -1739,8 +1771,8 @@ const styles: Record<string, React.CSSProperties> = {
     width: 14,
     height: 14,
     borderRadius: '50%',
-    border: '2px solid rgba(120,140,180,0.4)',
-    borderTopColor: '#60a5fa',
+    border: '2px solid color-mix(in oklab, var(--lv-fb-text-dim) 40%, transparent)',
+    borderTopColor: 'var(--lv-fb-brand)',
     animation: 'lv-fb-spin 0.8s linear infinite',
     boxSizing: 'border-box',
   },
@@ -1749,14 +1781,14 @@ const styles: Record<string, React.CSSProperties> = {
     width: 14,
     height: 14,
     borderRadius: 3,
-    background: '#22c55e',
+    background: 'var(--lv-fb-success)',
   },
   iconConfirm: {
     flexShrink: 0,
     width: 14,
     height: 14,
     borderRadius: '50%',
-    background: 'rgba(245, 158, 11, 0.9)',
+    background: 'color-mix(in oklab, var(--lv-fb-warn) 90%, transparent)',
     color: '#1a1a1a',
     fontSize: 11,
     fontWeight: 700,
@@ -1768,7 +1800,7 @@ const styles: Record<string, React.CSSProperties> = {
     width: 14,
     height: 14,
     borderRadius: '50%',
-    background: 'rgba(239, 68, 68, 0.9)',
+    background: 'color-mix(in oklab, var(--lv-fb-error) 90%, transparent)',
     color: '#fff',
     fontSize: 11,
     fontWeight: 700,
@@ -1780,7 +1812,7 @@ const styles: Record<string, React.CSSProperties> = {
     width: 10,
     height: 10,
     borderRadius: '50%',
-    background: '#9ca3af',
+    background: 'var(--lv-fb-idle)',
   },
   body: {
     flex: 1,
@@ -1794,7 +1826,7 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'center',
     gap: 4,
     fontSize: 11,
-    color: '#9aa3b2',
+    color: 'var(--lv-fb-text-dim)',
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -1804,8 +1836,8 @@ const styles: Record<string, React.CSSProperties> = {
     width: 8,
     height: 8,
     borderRadius: '50%',
-    border: '1.5px solid rgba(120,140,180,0.4)',
-    borderTopColor: '#60a5fa',
+    border: '1.5px solid color-mix(in oklab, var(--lv-fb-text-dim) 40%, transparent)',
+    borderTopColor: 'var(--lv-fb-brand)',
     animation: 'lv-fb-spin 0.8s linear infinite',
     boxSizing: 'border-box',
     flex: 'none',
@@ -1818,7 +1850,7 @@ const styles: Record<string, React.CSSProperties> = {
   /** 草稿预览行（紫，配合草稿状态）。 */
   draftLine: {
     fontSize: 11,
-    color: '#c084fc',
+    color: 'var(--lv-fb-draft-text)',
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -1826,7 +1858,7 @@ const styles: Record<string, React.CSSProperties> = {
   session: {
     fontSize: 13,
     fontWeight: 600,
-    color: '#e8e8e8',
+    color: 'var(--lv-fb-text)',
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -1838,7 +1870,7 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 4,
     border: 'none',
     background: 'transparent',
-    color: '#9aa3b2',
+    color: 'var(--lv-fb-text-dim)',
     fontSize: 14,
     lineHeight: '16px',
     cursor: 'pointer',

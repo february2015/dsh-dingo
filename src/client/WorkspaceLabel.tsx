@@ -6,6 +6,8 @@
  * @module dsh-dingo/client/WorkspaceLabel
  */
 import type { SessionListState, WorkspaceListState } from '@deepseek-ai/dsh-client-runtime/client'
+import { useAppearance, useColorScheme } from './theme.ts'
+import { resolveScheme, themeVars } from './theme-palette.ts'
 
 /** WorkspaceLabel 注入面。 */
 export interface WorkspaceLabelProps {
@@ -17,6 +19,9 @@ export interface WorkspaceLabelProps {
 
 /** 当前工作区标签。 */
 export function WorkspaceLabel({ useSessions, useWorkspaces }: WorkspaceLabelProps): JSX.Element | null {
+  const appearance = useAppearance()
+  const hostScheme = useColorScheme()
+  const vars = themeVars(resolveScheme(appearance, hostScheme), appearance !== 'auto') as unknown as React.CSSProperties
   const currentSessionId = useSessions?.((s) => s.current)
   const sessionTitles = useSessions?.((s) => s.byId)
   const workspaces = useWorkspaces?.((s) => s.items) ?? []
@@ -28,7 +33,7 @@ export function WorkspaceLabel({ useSessions, useWorkspaces }: WorkspaceLabelPro
   if (!label) return null
 
   return (
-    <span style={styles.label} title={workspace?.path ?? label}>
+    <span style={{ ...styles.label, ...vars }} title={workspace?.path ?? label}>
       {truncate(label, 14)}
     </span>
   )
@@ -55,9 +60,9 @@ const styles: Record<string, React.CSSProperties> = {
     height: 28,
     padding: '0 10px',
     borderRadius: 6,
-    border: '1px solid rgba(120,140,180,0.25)',
-    background: 'rgba(24, 26, 32, 0.5)',
-    color: '#9aa3b2',
+    border: '1px solid var(--lv-fb-border)',
+    background: 'var(--lv-fb-surface)',
+    color: 'var(--lv-fb-text-dim)',
     fontSize: 12,
     lineHeight: 1,
     whiteSpace: 'nowrap',

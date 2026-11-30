@@ -1,8 +1,24 @@
-# dsh-dingo 2.5
+# dsh-dingo 2.6
 
 **English** | [中文](README.zh.md)
 
 **Ding + Go** — a DSH plugin for session cards, auto-naming, sounds, and deep links.
+
+## 2.6.0 (follows the host theme)
+
+- Structural colors of the rail, panel, auto-name button and workspace label now come from the host
+  theme contract (`--dsw-alias-label-primary`, `bg-layer-1/2`, `bg-overlay`, `border-l1/l2`,
+  `state-*-primary`, …), so light, dark and third-party themes such as Bloom are followed
+  automatically instead of a hard-coded dark glass palette.
+- The three plugin-private semantics (draft purple, waiting teal, intermediate cyan) pick a
+  per-scheme literal; WCAG tests guard the literals (primary text ≥7:1, secondary ≥4.5:1,
+  semantic colors as icons ≥3:1).
+- Scheme detection prefers `ctx.theme.getTheme().active.colorScheme`, falling back to
+  `body[data-ds-dark-theme]` and the OS preference on older hosts; the plugin only reads theme
+  state and never writes it or touches other plugins' private variables.
+- New `appearance: auto | light | dark` config (default `auto`) forces the plugin's own palette
+  when a host theme's colors are unusable.
+- Tests 102 → **116** (token/literal split, two-scheme contrast, SSR-rendered variables).
 
 ## 2.5.1 (plugin-market metadata)
 
@@ -168,6 +184,16 @@ Both plugins can be used independently or together.
 ```
 
 > `/dingo on|off` is runtime-only (no settings persistence) and `off` also hides the summary pill.
+
+## Theming
+
+The rail, panel and header widgets take their structural colors from the host's theme
+contract (`--dsw-alias-label-primary`, `bg-layer-1/2`, `bg-overlay`, `border-l1/l2`,
+`state-*-primary`), so light, dark and third-party themes such as Bloom are followed
+automatically — no hard-coded dark palette. The three plugin-specific semantics
+(draft purple, waiting teal, intermediate cyan) pick a per-scheme literal, and
+`appearance: auto | light | dark` (default `auto`) forces the plugin's own palette when
+a host theme's colors are unusable.
 
 ## Install
 

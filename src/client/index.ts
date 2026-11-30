@@ -22,6 +22,7 @@ import { NarrowFloatingRail, WideFooterRail, type SessionCardRailCompactProps } 
 import { AutoNameButton, type AutoNameButtonProps } from './AutoNameButton.tsx'
 import { WorkspaceLabel, type WorkspaceLabelProps } from './WorkspaceLabel.tsx'
 import { installDeepLink } from './deep-link.ts'
+import { configureTheme, loadAppearance } from './theme.ts'
 
 /** 客户端插件名（web server 按此 id 注册/卸载）。 */
 export const name = 'dsh-dingo-client'
@@ -53,6 +54,40 @@ export function apply(ctx: ClientContext): void {
       return undefined
     }
   }
+
+  /**
+   * 主题接线：只读宿主 `theme` 服务，不写任何主题状态。
+   *
+   * - `getTheme().active.colorScheme` 是 0.2+ 的权威解析结果（system 已解析）；
+   * - `theme/change` 事件覆盖偏好切换 / 主题注册表变化 / OS 明暗翻转；
+   * - 旧宿主没有 theme 服务时，`read` 返回 undefined，由 theme.ts 降级看
+   *   `body[data-ds-dark-theme]` 与 `prefers-color-scheme`。
+   */
+  configureTheme({
+    read: () => {
+      const theme = safeGet<{ getTheme?: () => { active?: { colorScheme?: unknown } } }>('theme')
+      try {
+        const scheme = theme?.getTheme?.().active?.colorScheme
+        return scheme === 'light' || scheme === 'dark' ? scheme : undefined
+      } catch {
+        return undefined
+      }
+    },
+    subscribe: (listener) => {
+      const on = (ctx as unknown as {
+        on?: (event: string, callback: () => void) => (() => void) | undefined
+      }).on
+      if (typeof on !== 'function') return () => {}
+      try {
+        const off = on.call(ctx, 'theme/change', listener)
+        return typeof off === 'function' ? off : () => {}
+      } catch {
+        return () => {}
+      }
+    },
+  })
+  // 插件级外观偏好（auto/light/dark）：host Config 经 /dingo.appearance 下发一次。
+  loadAppearance(rpc)
 
   /**
    * 点击卡片 → 打开对应会话。

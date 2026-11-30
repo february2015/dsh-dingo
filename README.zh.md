@@ -1,7 +1,19 @@
-# dsh-dingo 2.5
+# dsh-dingo 2.6
 
 [English](README.md) | **中文**
 
+> **2.6.0（2026-11-30）跟随宿主主题**
+>
+> - 卡片 / 胶囊 / 面板 / 自动命名按钮 / 工作区标签的结构色全部改走宿主主题契约 token
+>   （`--dsw-alias-label-primary`、`bg-layer-1/2`、`bg-overlay`、`border-l1/l2`、`state-*-primary` 等），
+>   浅色、深色与第三方主题（如 Bloom）切换时自动适配，不再写死暗色玻璃。
+> - 宿主没有 token 的私有语义色（草稿紫、等待青、中间输出水蓝）按解析后的明暗各取一档字面色；
+>   文字对比度用 WCAG 测试兜底（主文字 ≥7:1、次要 ≥4.5:1，语义色作图标 ≥3:1）。
+> - 明暗探测优先 `ctx.theme.getTheme().active.colorScheme`，旧宿主降级看
+>   `body[data-ds-dark-theme]` 与系统偏好；只读宿主状态，不写主题属性、不读其他插件私有变量。
+> - 新增 `appearance: auto | light | dark` 配置（默认 `auto`）：宿主配色异常时可强制插件自身明暗档位。
+> - 测试 102 → **116**（主题色板 token/字面分流、两档对比度、SSR 渲染挂载变量）。
+>
 > **2.5.1（2026-11-19）上架插件市场的展示材料**
 >
 > - 新增 `icon.svg`（顶层 `icon`，同时导出 `./icon`）与市场用的 180px PNG 图标；
@@ -231,9 +243,17 @@ DSH profile 通过 `link:/path/to/dsh-dingo` 指向本仓库时，重启 DSH 后
       quietHours: { start: '', end: '' }   # 静音时段，结束后自动补播
     # systemNotify: true
     # systemNotifyBaseUrl: ''  # 留空 = 自动取宿主地址（0.2 的端口是随机的）
+    appearance: auto           # auto 跟随宿主主题；light/dark 为逃生口，强制插件自身明暗
 ```
 
 > `/dingo on|off` 只影响运行时（重启回默认），目前不写 settings；`off` 时统计胶囊也一起隐藏。
+
+### 配色跟随宿主主题
+
+- 卡片/胶囊/面板的结构色全部走宿主契约 token（`--dsw-alias-label-primary`、`bg-layer-1/2`、`bg-overlay`、`border-l1/l2`、`state-*-primary` 等），浅色、深色和第三方主题（如 Bloom）切换时自动跟着变，不需要写死两套样式。
+- 宿主没有 token 的三类私有语义色（草稿紫、等待青、中间输出水蓝）按解析后的明暗各取一档字面色；文字用 `#1f2937`/`#e8e8e8`、次要文字 `#5b6472`/`#9aa3b2`，测试里用 WCAG 对比度兜底。
+- 明暗探测优先 `ctx.theme.getTheme().active.colorScheme`，旧宿主降级看 `body[data-ds-dark-theme]`；插件不写宿主的主题属性、不读别的插件私有变量。
+- `appearance: light|dark` 时插件完全改用自身字面色（不引用宿主 token），用于宿主主题配色异常时临时固定显示。
 
 ---
 
