@@ -93,7 +93,7 @@ icon: https://raw.githubusercontent.com/february2015/dsh-dingo/main/docs/assets/
 
 ## 包信息
 
-- npm 包名：`dsh-dingo`（registry.npmjs.org，登录账号 robinwlive；latest 已升至 2.6.0）
+- npm 包名：`dsh-dingo`（registry.npmjs.org，登录账号 robinwlive；latest 已升至 2.8.0）
 - GitHub：https://github.com/february2015/dsh-dingo（**主分支策略：`main` 即发版线**。
   早期用的 `v2.0` 分支已在 2.5.0 时快进合并进 `main` 并删除，之后一律在 `main` 上提交、打 tag、推送）
 - 打包内容（`files` 字段）：`lib/`（构建产物 + 类型）、`cordis.patch.yml`、
