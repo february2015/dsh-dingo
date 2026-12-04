@@ -14,6 +14,7 @@
 > 2026-12-04 发布 **2.8.2**（书签金退成黄铜 `#c9a86a` / `#8a6a3b`——初版与 warn 只差
 > ΔE 25/22；折叠侧栏时的面板 `createPortal` 到 `body` 改 fixed 夹边定位，不再被裁切/被对话盖住；
 > README 新增 Palette / 色谱章节，WCAG 测试覆盖全部 9 个语义色）。
+> 2.8.2 已于 2026-12-04 22:21（UTC+8）上架 registry.npmjs.org latest。
 > 注意：默认 registry 是 npmmirror（`~/.npmrc`），token 只配在 `//registry.npmjs.org/` 下，
 > 故 `whoami` / `publish` 都必须显式加 `--registry=https://registry.npmjs.org/`。
 > 本文档记录完整发布流程与踩坑，方便后续发版直接照做。
@@ -98,7 +99,7 @@ icon: https://raw.githubusercontent.com/february2015/dsh-dingo/main/docs/assets/
 
 ## 包信息
 
-- npm 包名：`dsh-dingo`（registry.npmjs.org，登录账号 robinwlive；latest 已升至 2.8.1）
+- npm 包名：`dsh-dingo`（registry.npmjs.org，登录账号 robinwlive；latest 已升至 2.8.2）
 - GitHub：https://github.com/february2015/dsh-dingo（**主分支策略：`main` 即发版线**。
   早期用的 `v2.0` 分支已在 2.5.0 时快进合并进 `main` 并删除，之后一律在 `main` 上提交、打 tag、推送）
 - 打包内容（`files` 字段）：`lib/`（构建产物 + 类型）、`cordis.patch.yml`、
