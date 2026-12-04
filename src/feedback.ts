@@ -390,6 +390,16 @@ export class FeedbackEngine {
   private readonly listTitles = new Map<string, string>();
   /** 客户端上报的「正在听」会话。 */
   private activeSessionId: string | undefined;
+  /**
+   * 正在执行中的 turn（`turn/start` 置位；`turn/end` / 对账 / 会话销毁清除）。
+   *
+   * 用于「提问 → 用户回答 → 恢复执行」：ask_user / questions 把卡片置成
+   * question（当前会话还会被压成 normal），但「已回答」不是一个事件，只有
+   * 之后的工具调用 / 工具返回 / 中间输出会到达。没有这个集合就分不清
+   * 「turn 已结束后的 normal」和「turn 进行中提问被压成的 normal」，卡片会
+   * 一直停在「已读」，直到 turn/end。
+   */
+  private readonly openTurns = new Set<string>();
   /** 冷却到期/去重窗口到期的重查定时器。 */
   private nextTimer: ReturnType<typeof setTimeout> | undefined;
   private seq = 0;
@@ -583,6 +593,7 @@ export class FeedbackEngine {
   /** 会话销毁/删除 → 移除对应卡片（2.0 生命周期）。 */
   removeSession(sessionId: string): void {
     this.cards.delete(sessionId);
+    this.openTurns.delete(sessionId);
     this.seededCards.delete(sessionId);
     this.dismissedSeeds.delete(sessionId);
     this.sessionTitles.delete(sessionId);
@@ -615,6 +626,8 @@ export class FeedbackEngine {
    * 会把卡片改写为正确的回答/提问/异常态，中间瞬态不可观察。
    */
   reconcileCard(sessionId: string): void {
+    // agent 已 idle：这一轮不会再有执行事件，别让迟到的 tool/result 把卡片翻回执行中。
+    this.openTurns.delete(sessionId);
     const card = this.cards.get(sessionId);
     if (card === undefined || card.status !== 'running') return;
     card.status = 'normal';
@@ -631,6 +644,21 @@ export class FeedbackEngine {
     card.status = 'normal';
     card.updatedAt = this.now();
     return true;
+  }
+
+  /**
+   * 提问被回答 / 审批被处理后，把卡片从「待回答 / 已读」拉回「执行中」。
+   *
+   * 只有 turn 仍在执行时才算数（{@link openTurns}），否则会把上一轮的结论态
+   * 翻成假执行中。`answered` / `error` 是 turn/end 写的结论态，等下一轮
+   * turn/start 再变，不在这里复活。
+   */
+  private resumeRunning(sessionId: string): void {
+    if (!this.openTurns.has(sessionId)) return;
+    const card = this.cards.get(sessionId);
+    if (card === undefined || card.status === 'running') return;
+    if (card.status === 'answered' || card.status === 'error') return;
+    this.setCardStatus(sessionId, 'running');
   }
 
   /** 设置/更新一张卡片的状态（不存在则创建；执行态清除结论时间）。 */
@@ -679,6 +707,8 @@ export class FeedbackEngine {
    *
    * 2.0 同时维护会话 1:1 卡片状态：turn/start → 执行中；
    * turn/end / approval / ask_user / questions → 对应结论态。
+   * 提问被回答后由 tool/result、assistant/message、tool/call 拉回执行中
+   * （「已回答」不是事件，不补这一步卡片会一直停在已读/疑问）。
    */
   handleSessionEvent(session: { id: string; header?: { cwd?: string; origin?: string }; meta?: { origin?: string; cwd?: string } }, event: SessionEventLike): void {
     if (!this.deps.config.enabled) return;
@@ -695,11 +725,14 @@ export class FeedbackEngine {
         return;
       }
       case 'turn/start': {
+        this.openTurns.add(sessionId);
         this.setCardStatus(sessionId, 'running');
         void this.updateCardWorkspace(sessionId, session.header?.cwd);
         return;
       }
       case 'assistant/message': {
+        // agent 又开始产出（提问被回答后的第一个信号可能是中间输出）→ 恢复执行中。
+        this.resumeRunning(sessionId);
         // 生产形状（dsh-session）：{ type, data: { turn, step, message, usage? } }
         // —— 消息本体在 event.data.message；兼容旧形状 event.message（测试/旧事件）。
         const record = event as SessionEventLike & {
@@ -717,6 +750,7 @@ export class FeedbackEngine {
         return;
       }
       case 'turn/end': {
+        this.openTurns.delete(sessionId);
         const reason = (event as SessionEventLike & { data?: { reason?: { kind?: string } } }).data?.reason;
         const kind = reason?.kind;
         if (kind === 'completed') {
@@ -757,6 +791,8 @@ export class FeedbackEngine {
         return;
       }
       case 'tool/call': {
+        // 工具调用 = agent 在继续执行（提问被回答后也可能先出现工具调用）。
+        this.resumeRunning(sessionId);
         // dsh-tool-ask-user / ask_user 工具：向用户提问 → 需回答提醒（当前对话也提醒）
         const tool = String((event as SessionEventLike & { data?: { name?: string } }).data?.name ?? '').toLowerCase();
         if (/ask[_-]?user/.test(tool)) {
@@ -764,6 +800,11 @@ export class FeedbackEngine {
           void this.updateCardWorkspace(sessionId, session.header?.cwd);
           void this.announceNeedConfirm(sessionId, '有新问题需要你回答', 'tool-ask-user');
         }
+        return;
+      }
+      case 'tool/result': {
+        // 工具返回 = agent 已恢复执行（审批/提问被回答后最常见的第一种信号）。
+        this.resumeRunning(sessionId);
         return;
       }
       default:

@@ -323,6 +323,58 @@ describe('2.0 当前对话完成自动视为已看过', () => {
     expect(engine.snapshot().cards.find((c) => c.sessionId === 's-remote')?.sessionTitle).toBe('新名字')
   })
 })
+
+describe('提问被回答后恢复执行中', () => {
+  it('后台会话：ask_user 提问 → 回答（tool/result）后回到 running，不再停留疑问', () => {
+    const { engine } = build()
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('turn/start', { turn: 1 }))
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('tool/call', { name: 'ask_user_question' }))
+    expect(engine.cardViews()[0]?.status).toBe('question')
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('tool/result', {}))
+    expect(engine.cardViews()[0]?.status).toBe('running')
+  })
+
+  it('当前会话：提问被压成已读（normal）后，回答即恢复 running（本次 bug 场景）', () => {
+    const { engine } = build()
+    engine.setActiveSession('sess-a')
+    engine.handleSessionEvent({ id: 'sess-a' }, sessionEvent('turn/start', { turn: 1 }))
+    engine.handleSessionEvent({ id: 'sess-a' }, sessionEvent('tool/call', { name: 'ask_user_question' }))
+    // 当前会话：提问被「看过即正常」规则压成 normal
+    expect(engine.cardViews()[0]?.status).toBe('normal')
+    engine.handleSessionEvent({ id: 'sess-a' }, sessionEvent('tool/result', {}))
+    expect(engine.cardViews()[0]?.status).toBe('running')
+  })
+
+  it('回答之后、turn/end 之前最近的信号是中间输出（assistant/message）也能恢复', () => {
+    const { engine } = build()
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('turn/start', { turn: 1 }))
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('tool/call', { name: 'ask_user_question' }))
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('assistant/message', undefined, { message: { content: '继续改' } }))
+    const card = engine.cardViews()[0]
+    expect(card?.status).toBe('running')
+    expect(card?.hasIntermediate).toBe(true)
+  })
+
+  it('turn/end 之后迟到的 tool/result 不能把结论态翻回执行中', () => {
+    const { engine } = build()
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('turn/start', { turn: 1 }))
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('tool/call', { name: 'ask_user_question' }))
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('turn/end', { reason: { kind: 'completed' } }))
+    expect(engine.cardViews()[0]?.status).toBe('answered')
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('tool/result', {}))
+    expect(engine.cardViews()[0]?.status).toBe('answered')
+  })
+
+  it('agent idle 对账后，迟到的工具事件不再复活卡片', () => {
+    const { engine } = build()
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('turn/start', { turn: 1 }))
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('tool/call', { name: 'ask_user_question' }))
+    engine.reconcileCard('sess-b')
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('tool/result', {}))
+    expect(engine.cardViews()[0]?.status).toBe('question')
+  })
+})
+
 describe('静音时段：结束时刻与补播', () => {
   it('quietEndAt：同日时段返回今天结束点，跨夜时段分清今天/明天', () => {
     const sameDay = quietEndAt({ start: '12:00', end: '14:00' }, new Date('2026-08-15T13:10:00'))
