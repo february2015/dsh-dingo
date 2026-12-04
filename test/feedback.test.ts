@@ -25,6 +25,7 @@ function build(options: {
   autoComplete?: boolean
   resolveWorkspace?: (sessionId: string, cwd?: string) => Promise<string | undefined>
   resolveSessionTitle?: (sessionId: string) => Promise<string | undefined>
+  archivedSessionIds?: () => readonly string[]
   now?: () => number
 } = {}) {
   const audio = options.audio ?? new FakeAudio()
@@ -33,6 +34,7 @@ function build(options: {
     config: feedbackConfig(options.config),
     resolveWorkspace: options.resolveWorkspace ?? (async () => undefined),
     resolveSessionTitle: options.resolveSessionTitle ?? (async () => undefined),
+    archivedSessionIds: options.archivedSessionIds,
     autoCompleteSpeech: options.autoComplete ?? true,
     now: options.now,
   })
@@ -240,6 +242,21 @@ describe('2.0 会话卡片（五态 + 排序 + 隐藏）', () => {
     const cards = engine.cardViews()
     expect(cards).toHaveLength(1)
     expect(cards[0]?.status).toBe('answered')
+  })
+
+  it('归档会话不出卡片、快照回传归档集（归档 = 不想再被它提醒）', async () => {
+    const archived = new Set(['sess-a'])
+    const { engine } = build({ archivedSessionIds: () => [...archived] })
+    engine.handleSessionEvent({ id: 'sess-a' }, sessionEvent('turn/start', { turn: 1 }))
+    engine.handleSessionEvent({ id: 'sess-a' }, sessionEvent('turn/end', { reason: { kind: 'completed' } }))
+    engine.handleSessionEvent({ id: 'sess-b' }, sessionEvent('turn/start', { turn: 1 }))
+    await flush()
+    expect(engine.cardViews().map((card) => card.sessionId)).toEqual(['sess-b'])
+    expect(engine.snapshot().archivedSessionIds).toEqual(['sess-a'])
+    // 取消归档：卡片原地复活（数据没删，只是不展示），不需要补事件。
+    archived.clear()
+    expect(engine.cardViews().map((card) => card.sessionId).sort()).toEqual(['sess-a', 'sess-b'])
+    expect(engine.snapshot().archivedSessionIds).toEqual([])
   })
 
   it('approval/asked → question；markSeen → normal', async () => {

@@ -21,6 +21,7 @@ import { createRoot } from 'react-dom/client'
 import { NarrowFloatingRail, WideFooterRail, type SessionCardRailCompactProps } from './SessionCardRailCompact.tsx'
 import { AutoNameButton, type AutoNameButtonProps } from './AutoNameButton.tsx'
 import { WorkspaceLabel, type WorkspaceLabelProps } from './WorkspaceLabel.tsx'
+import { PendingButton, type PendingButtonProps } from './PendingButton.tsx'
 import { installDeepLink } from './deep-link.ts'
 import { configureTheme, loadAppearance } from './theme.ts'
 
@@ -240,4 +241,13 @@ export function apply(ctx: ClientContext): void {
       inject: () => ({ rpc }),
     }, AutoNameButton as unknown as (props: AutoNameButtonProps) => JSX.Element))
   }, 'dsh-dingo: auto name button slot')
+
+  // 2.7 待处理书签：放在自动命名之后（order 60）。
+  ctx.effect(() => {
+    return ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+      name: 'conversation.session.header.actions',
+      id: 'dsh-dingo-pending',
+      order: 60,
+    }, PendingButton as unknown as (props: PendingButtonProps) => JSX.Element))
+  }, 'dsh-dingo: pending bookmark slot')
 }

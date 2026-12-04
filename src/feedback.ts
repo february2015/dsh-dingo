@@ -170,6 +170,14 @@ export interface FeedbackSnapshot {
   readonly history: readonly AnnouncementView[];
   /** 2.0 会话 1:1 卡片快照（排序：结论态在前按 conclusionAt，执行态在后）。 */
   readonly cards: readonly SessionCardView[];
+  /**
+   * 已归档会话 id（宿主持久化在 workspace domain state 里）。
+   *
+   * 归档不等于删除：会话日志、投影缓存、客户端 store 的 id 都还在，宿主只是把 id
+   * 记进 `archivedSessionIds`。侧栏靠它做显示过滤，插件也必须靠它：
+   * 否则归档会话的卡片、以及它残留的 `dsh.conversation.*` 草稿，会一直冒出幽灵卡。
+   */
+  readonly archivedSessionIds: readonly string[];
   readonly lastSpoken?: AnnouncementView;
   /** T-8 音效打磨：提示音档位（soft 柔和默认 / crisp 清脆）。 */
   readonly toneStyle?: 'soft' | 'crisp';
@@ -234,6 +242,12 @@ export interface FeedbackDeps {
    * 又在 0.2 被移除，跨工作区卡也不走 seed，所以统一在生成快照时补。
    */
   readonly resolveCachedSessionTitle?: (sessionId: string) => string | undefined;
+  /**
+   * 已归档会话 id 读取器（同步；缺省软取 `ctx.workspaceRegistry`，不可用 → 空集）。
+   *
+   * 卡片快照会按它过滤：归档 = "不想再被提醒"，不能只靠客户端拿到/没拿到卡片。
+   */
+  readonly archivedSessionIds?: () => readonly string[];
   /** 日志（缺省静默）。 */
   readonly logger?: (message: string) => void;
   /** 新提醒项入队（非去重命中）后回调（host 用它发系统级通知）。 */
@@ -410,6 +424,7 @@ export class FeedbackEngine {
       queue: this.queue.map((item) => toView(item)),
       history: [...this.history],
       cards: this.cardViews(),
+      archivedSessionIds: [...(this.deps.archivedSessionIds?.() ?? [])],
       lastSpoken: this.history[0],
       toneStyle: cfg.toneStyle ?? 'soft',
     };
@@ -507,6 +522,10 @@ export class FeedbackEngine {
    */
   cardViews(): readonly SessionCardView[] {
     const now = this.now();
+    // 归档会话不参与任何卡片/计数：归档 = 用户已经明确"不想再被它提醒"。
+    // 过滤放在唯一的出口处，seed 卡、事件卡、当前会话卡一视同仁；取消归档
+    // 后同一张卡原地复活（卡片数据没删，只是不展示），不需要补事件。
+    const archived = new Set(this.deps.archivedSessionIds?.() ?? []);
     const swarmOwners = new Set<string>();
     const swarmWaveCounts = new Map<string, number[]>();
     for (const batch of this.deps.resolveTaskswarm?.() ?? []) {
@@ -530,6 +549,7 @@ export class FeedbackEngine {
       if (cached !== undefined && cached !== '') card.sessionTitle = cached;
     }
     const views = [...this.cards.values()]
+      .filter((card) => !archived.has(card.sessionId))
       .filter((card) => card.status !== 'normal' || now - (card.conclusionAt ?? card.updatedAt) < CARD_HIDE_AFTER_SEEN_MS || swarmOwners.has(card.sessionId))
       .map((card) => ({
         sessionId: card.sessionId,
@@ -1288,6 +1308,8 @@ export interface FeedbackInstallOptions {
    * 在 0.2 被移除、seed 又跳过当前会话，只有这里能兜住。
    */
   readonly resolveCachedSessionTitle?: (sessionId: string) => string | undefined;
+  /** 已归档会话 id 读取器（缺省软取 `ctx.workspaceRegistry`）。 */
+  readonly archivedSessionIds?: () => readonly string[];
 }
 
 export function installFeedback(
@@ -1302,6 +1324,7 @@ export function installFeedback(
     resolveSessionTitle: options.resolveSessionTitle ?? defaultSessionTitleResolver(ctx),
     onEnqueue: options.onEnqueue,
     resolveTaskswarm: options.resolveTaskswarm,
+    archivedSessionIds: options.archivedSessionIds ?? (() => readArchivedSessionIds(ctx)),
     // 之前漏了这条接线：engine 拿到了 deps，但 installFeedback 没把选项透传，
     // 于是「快照时补标题」永远拿到 undefined —— 手机端就一直显示"未命名对话"。
     resolveCachedSessionTitle: options.resolveCachedSessionTitle ?? ((sessionId) => sessionTitleFromCache(sessionId)),
@@ -1496,6 +1519,28 @@ export function safeService<T>(ctx: Context, name: string): T | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** 宿主 workspaceRegistry 的最小形状（结构兼容 @deepseek-ai/dsh-workspace）。 */
+export interface WorkspaceRegistryLike {
+  /** 已归档会话 id（durable domain state；归档不删日志、不销毁会话）。 */
+  readonly archivedSessionIds?: readonly string[];
+}
+
+/**
+ * 已归档会话 id（软取 `ctx.workspaceRegistry`）。
+ *
+ * 归档集是宿主持久化的领域状态：`workspace.archiveSession` 只往它里面写 id，
+ * 既不发 `session/disposed`，也不清客户端 localStorage —— 所以归档会话对插件
+ * 来说是"还活着但不该出现"。读不到服务（旧宿主/测试）时返回空集。
+ * @param ctx - 宿主上下文。
+ * @returns 归档会话 id 数组（只含非空字符串）。
+ */
+export function readArchivedSessionIds(ctx: Context): readonly string[] {
+  const registry = safeService<WorkspaceRegistryLike>(ctx, 'workspaceRegistry');
+  const ids = registry?.archivedSessionIds;
+  if (!Array.isArray(ids)) return [];
+  return ids.filter((id): id is string => typeof id === 'string' && id !== '');
 }
 
 /** 宿主 apiProxy.workspace.list 的最小形状（结构兼容 @deepseek-ai/dsh-host-apiproxy）。 */

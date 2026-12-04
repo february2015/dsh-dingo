@@ -13,13 +13,23 @@
  *
  * @module dsh-dingo/client/SessionCardRailCompact
  */
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { SessionListState } from '@deepseek-ai/dsh-client-runtime/client'
 import type { RpcCall } from './rpc.ts'
 import { resolveToneUrl, type ToneStyle } from './tones.ts'
 import type { DingoSessionSummary } from '../types.ts'
 import { useAppearance, useColorScheme } from './theme.ts'
 import { resolveScheme, themeVars } from './theme-palette.ts'
+import {
+  PENDING_INVENTORY_CAP,
+  PENDING_LIMIT,
+  clearPendingMark,
+  readPendingMarks,
+  setPendingMark,
+  subscribePendingStore,
+  updatePendingMeta,
+  type PendingMark,
+} from './pending.ts'
 
 /** `/dingo.feedback` 返回的插播项视图（host 形状的子集，声音层继续用）。 */
 export interface AnnouncementView {
@@ -40,6 +50,14 @@ export interface AnnouncementView {
 
 /** × 关闭一张合成卡后，同一种 summary 状态下不再立刻重新合成的时间窗（5 分钟）。 */
 const SYNTHETIC_DISMISS_SUPPRESS_MS = 5 * 60_000
+
+/**
+ * 草稿 GC 的确认轮数：连续 N 次"清单刷新后仍未命中"才删键。
+ *
+ * 宿主清单同步周期 5s，2 轮 ≈ 10s——新会话从打开到进清单最多一个周期，
+ * 两轮足够避免误删；再保守一点也要留 2。
+ */
+const STALE_DRAFT_STRIKES = 2
 
 /** 面板空闲自动关闭（ms）：鼠标停着不动、也没在面板里操作时的兜底。 */
 const PANEL_IDLE_CLOSE_MS = 5_000
@@ -203,6 +221,13 @@ export interface FeedbackSnapshotView {
   queue: AnnouncementView[]
   history: AnnouncementView[]
   cards: SessionCardView[]
+  /**
+   * 已归档会话 id（宿主 2.6.1+ 回传；旧宿主缺省 = 空）。
+   *
+   * 归档会话在宿主侧已经不生成卡片了，但它的 `dsh.conversation.*` 草稿键还在——
+   * 客户端要拿这份集合做两件事：合成卡跳过归档会话，以及草稿 GC 时保留它。
+   */
+  archivedSessionIds?: string[]
   lastSpoken?: AnnouncementView
 }
 
@@ -280,6 +305,32 @@ export function readAllDrafts(): Record<string, string> {
 }
 
 /**
+ * 找出「该清理」的草稿会话 id：既不在活跃清单、也不在归档集里。
+ *
+ * DSH 归档/删除会话时从不清理 localStorage 里的 `dsh.conversation.*`，而这些键
+ * 恰好是 Dingo 补卡的主要判据——不清就会给已经不存在的会话永远补一张草稿卡。
+ * 归档集里的要保留（归档 ≠ 失效，取消归档时草稿还得在）；当前的会话要保留
+ * （防止清单还没加载完/RPC 瞬时失败时误删用户正在写的字）。
+ *
+ * @param draftSessionIds - localStorage 里出现过的会话 id。
+ * @param liveIds - 当前活跃会话 id（客户端 store ∪ 宿主清单）。
+ * @param archivedIds - 已归档会话 id。
+ * @param keepSessionId - 当前打开的会话（永不清）。
+ * @returns 需要删除草稿键的会话 id。
+ */
+export function staleDraftSessionIds(
+  draftSessionIds: readonly string[],
+  liveIds: ReadonlySet<string>,
+  archivedIds: ReadonlySet<string>,
+  keepSessionId?: string,
+): readonly string[] {
+  return draftSessionIds.filter((sessionId) => {
+    if (sessionId === '' || sessionId === keepSessionId) return false
+    return !liveIds.has(sessionId) && !archivedIds.has(sessionId)
+  })
+}
+
+/**
  * 面板锁定态（模块级：宽屏与窄屏两个实例、组件重挂载后都保持）。
  *
  * 锁定 = 不自动收起（移开鼠标、点面板外、5s 空闲都不收）；点胶囊或再点一次
@@ -328,6 +379,15 @@ function ensureStyles(): void {
     '.lv-fb-fs:hover { filter: brightness(var(--lv-fb-hover-brightness, 1.3)); }',
     '.lv-fb-fs:focus-visible { outline: 2px solid var(--lv-fb-brand, #60a5fa); outline-offset: 1px; }',
     '.lv-fb-pin:focus-visible { outline: 2px solid var(--lv-fb-warn, #f59e0b); outline-offset: 1px; }',
+    // 卡片右侧动作区：默认只在悬停/键盘聚焦时出现；已标记的书签/完成常驻。
+    '.lv-fb-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }',
+    '.lv-fb-act { opacity: 0; transition: opacity 0.12s ease; }',
+    '.lv-fb__full:hover .lv-fb-act, .lv-fb-act:focus-visible, .lv-fb-act--on { opacity: 1; }',
+    // 触摸设备没有 hover：动作区常显，否则手机上根本没法标记/完成。
+    '@media (hover: none) { .lv-fb-act { opacity: 1; } }',
+    '.lv-fb-bookmark { color: var(--lv-fb-text-dim); }',
+    '.lv-fb-bookmark[aria-pressed="true"] { color: var(--lv-fb-text); }',
+    '.lv-fb-menu-item:hover { filter: brightness(var(--lv-fb-hover-brightness, 1.15)); }',
     '@keyframes lv-fb-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
     '@keyframes lv-fb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }',
     '@keyframes lv-fb-border-pulse { 0%, 100% { box-shadow: 0 0 4px var(--lv-fb-pulse-color, transparent); } 50% { box-shadow: 0 0 14px var(--lv-fb-pulse-color, transparent); } }',
@@ -383,15 +443,28 @@ export interface SessionCardRailCompactProps {
   variant?: 'footer' | 'overlay'
 }
 
+/** 统计互斥桶（与卡片配色、折叠条计数共用）。 */
+export type SummaryBucket =
+  | 'error'
+  | 'question'
+  | 'draft'
+  | 'answered'
+  | 'pending'
+  | 'waiting'
+  | 'intermediate'
+  | 'running'
+  | 'normal'
+
 /**
- * 排序：异常 > 疑问 > 草稿 > 待阅读 > 等待后台/子任务 > 中间输出 > 执行中 > 正常。
+ * 排序：异常 > 疑问 > 待阅读 > 草稿 > 待处理 > 等待后台/子任务 > 中间输出 > 执行中 > 正常。
  *
- * 当前对话同样不参与"草稿/等待"这两档：那是提醒维度，你正看着它，没必要因为
- * 自己打字或自己起的后台任务把卡片顶到最前面。执行中的排序照旧。
+ * 当前对话不参与"草稿/等待"这两档（提醒维度，你正看着它）；但"待处理"是你
+ * 自己标的，当前对话也照常参与——否则你正在看的那个被标会话会从待处理区块消失。
  * @param card - 卡片。
  * @param isDraftFor - 该会话是否有未发送草稿。
  * @param isWaiting - 该会话是否还有后台/子任务在跑。
  * @param currentSessionId - 当前打开的会话（不参与提醒类排序）。
+ * @param isPending - 该会话是否被标为待处理。
  * @returns 排序权重（越小越靠前）。
  */
 export function cardRank(
@@ -399,10 +472,12 @@ export function cardRank(
   isDraftFor?: (sessionId: string) => boolean,
   isWaiting?: (sessionId: string) => boolean,
   currentSessionId?: string,
+  isPending?: (sessionId: string) => boolean,
 ): number {
   const isCurrent = card.sessionId === currentSessionId
   const isDraft = !isCurrent && (isDraftFor?.(card.sessionId) ?? false)
   const waiting = !isCurrent && (isWaiting?.(card.sessionId) ?? false)
+  const pending = isPending?.(card.sessionId) ?? false
   switch (card.status) {
     case 'error':
       return 0
@@ -411,11 +486,11 @@ export function cardRank(
     case 'answered':
       return 2
     case 'running':
-      return isDraft ? 3 : card.hasIntermediate ? 5 : 6
+      return isDraft ? 3 : pending ? 4 : card.hasIntermediate ? 6 : 7
     case 'normal':
-      return isDraft ? 3 : waiting ? 4 : 7
+      return isDraft ? 3 : pending ? 4 : waiting ? 5 : 8
     default:
-      return 8
+      return 9
   }
 }
 
@@ -438,15 +513,23 @@ export function summaryBucket(
   currentSessionId?: string,
   isDraftFor?: (sessionId: string) => boolean,
   isWaiting?: (sessionId: string) => boolean,
-): 'error' | 'question' | 'draft' | 'answered' | 'waiting' | 'intermediate' | 'running' | 'normal' | undefined {
+  isPending?: (sessionId: string) => boolean,
+): SummaryBucket | undefined {
   const isCurrent = card.sessionId === currentSessionId
-  // 当前对话的非执行态一律归中性：提醒给你看的那些信号你已经看见了。
-  if (isCurrent && card.status !== 'running') return 'normal'
+  const pending = isPending?.(card.sessionId) ?? false
+  // 当前对话：待处理是你自己标的，照常计数（否则被标的当前会话会从区块里消失）；
+  // 其余提醒类信号你已经看见了，统一落中性 normal。
+  if (isCurrent) {
+    if (pending) return 'pending'
+    if (card.status !== 'running') return 'normal'
+  }
   if (card.status === 'error') return 'error'
   if (card.status === 'question') return 'question'
   if (card.status === 'answered') return 'answered'
-  // 草稿挂在"待阅读"之下、"已读/运行中"之上：它是提醒，但弱于"有结论要你看"。
+  // 草稿挂在"待阅读"之下、"待处理/已读/运行中"之上：它是提醒，但弱于"有结论要你看"。
   if (!isCurrent && (isDraftFor?.(card.sessionId) ?? false)) return 'draft'
+  // 待处理高于等待/执行：标记过的卡不再被机器活动顶到更下面。
+  if (pending) return 'pending'
   if (!isCurrent && (isWaiting?.(card.sessionId) ?? false) && card.status === 'normal') return 'waiting'
   if (card.status === 'running') return card.hasIntermediate ? 'intermediate' : 'running'
   if (card.status === 'normal') return 'normal'
@@ -555,6 +638,30 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
    * 没有这份清单，手机上"只有草稿、没有活跃事件"的会话就补不出来，标题也只剩「未命名」。
    */
   const [hostSessions, setHostSessions] = useState<readonly DingoSessionSummary[]>([])
+  /**
+   * 已归档会话 id（宿主 `/dingo.feedback` 快照回传）。
+   *
+   * 归档不删会话、不清草稿，所以客户端必须知道这份集合：合成卡要跳过归档会话，
+   * 草稿 GC 要保留它们的草稿（等取消归档时还能接着写）。
+   */
+  const [archivedIds, setArchivedIds] = useState<readonly string[]>([])
+  const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds])
+  /** 宿主会话清单的版本号：每成功拉到一份新清单 +1（草稿 GC 按「盘点次数」计 strike）。 */
+  const [inventoryVersion, setInventoryVersion] = useState(0)
+  /**
+   * 待处理标记（localStorage `dsh-dingo.pending.v1`）。
+   *
+   * 面板区块、折叠条计数、头部书签按钮共用同一份数据；同页多个实例与其它
+   * 标签页通过 BroadcastChannel / storage 事件同步（见 pending.ts）。
+   */
+  const [pendingMarks, setPendingMarks] = useState<Record<string, PendingMark>>(() => readPendingMarks())
+  useEffect(() => subscribePendingStore(() => setPendingMarks(readPendingMarks())), [])
+  /** 面板内的短提示（目前只有"待处理到上限"这一条）。 */
+  const [notice, setNotice] = useState<string | null>(null)
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => {
+    if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current)
+  }, [])
 
   /** 判断某会话是否有后台任务/子任务仍在跑（主对话可能已完成）。 */
   const hasBackgroundWork = (sessionId: string): boolean => {
@@ -577,6 +684,8 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
   const draftOf = (sessionId: string): string =>
     (sessionId === currentSessionId ? currentDraft : '') || drafts[sessionId] || ''
   const hasDraftFor = (sessionId: string): boolean => draftOf(sessionId).trim().length > 0
+  /** 该会话是否被标为待处理（排序/归桶/卡片书签共用）。 */
+  const hasPendingFor = (sessionId: string): boolean => pendingMarks[sessionId] !== undefined
 
   /** poll 轮次计数（决定多久拉一次会话清单）。 */
   const pollTick = useRef(0)
@@ -872,7 +981,10 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
           .then((response) => {
             if (stopped || !response.ok || response.value === undefined) return
             const value = response.value as { items?: readonly DingoSessionSummary[] }
-            if (Array.isArray(value.items)) setHostSessions(value.items)
+            if (Array.isArray(value.items)) {
+              setHostSessions(value.items)
+              setInventoryVersion((version) => version + 1)
+            }
           })
           .catch(() => {})
       }
@@ -882,6 +994,10 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
         if (result.ok && result.value !== undefined) {
           const next = result.value as FeedbackSnapshotView
           setSnapshot(next)
+          // 归档集随快照每轮刷新（归档/取消归档立刻生效，不用等下一次会话清单）。
+          if (Array.isArray(next.archivedSessionIds)) {
+            setArchivedIds(next.archivedSessionIds.map(String))
+          }
           // 草稿也在同一轮刷新：DSH 把输入落 localStorage，读全量即得"所有会话的草稿"。
           setDrafts(readAllDrafts())
           const speakingIds = new Set(next.queue.filter((item) => item.state === 'speaking').map((item) => item.id))
@@ -933,6 +1049,64 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
       if (typeof window !== 'undefined') window.removeEventListener('focus', onWake)
     }
   }, [rpc])
+
+  /**
+   * 草稿 GC：清掉「已经不在任何清单里」的会话残留的 `dsh.conversation.*` 键。
+   *
+   * 为什么要清：DSH 归档/删除会话都不碰 localStorage，这些键又是补卡的主要判据，
+   * 残留一份就多一张永远点不掉的草稿卡。
+   *
+   * 为什么这么保守：
+   * - 只在宿主清单真正刷新过（inventoryVersion 变化）时算一次"未命中"，连续 2 次
+   *   盘点都未命中才删——新会话从打开到进清单最多一个同步周期（5s），两轮足够；
+   * - 归档集里的保留（归档 ≠ 失效），当前会话保留（防止清单没加载完时误删）。
+   */
+  const lastStrikeVersion = useRef(-1)
+  const staleDraftStrikes = useRef(new Map<string, number>())
+  useEffect(() => {
+    // 一份清单只盘点一次：清单没刷新时再跑（比如快照变化触发的重渲染）不重复计 strike。
+    if (inventoryVersion === lastStrikeVersion.current) return
+    lastStrikeVersion.current = inventoryVersion
+    const live = new Set<string>([
+      ...allSessionIds.map(String),
+      ...hostSessions.map((item) => item.sessionId),
+    ])
+    if (live.size === 0) return
+    const keep = currentSessionId === undefined ? undefined : String(currentSessionId)
+    const stale = staleDraftSessionIds(Object.keys(readAllDrafts()), live, archivedSet, keep)
+    const confirmed: string[] = []
+    for (const sessionId of stale) {
+      const strikes = (staleDraftStrikes.current.get(sessionId) ?? 0) + 1
+      staleDraftStrikes.current.set(sessionId, strikes)
+      if (strikes >= STALE_DRAFT_STRIKES) confirmed.push(sessionId)
+    }
+    // 重新出现在清单里的会话清零 strike（避免下次又攒满旧账）。
+    for (const sessionId of [...staleDraftStrikes.current.keys()]) {
+      if (!stale.includes(sessionId)) staleDraftStrikes.current.delete(sessionId)
+    }
+    if (confirmed.length === 0) return
+    for (const sessionId of confirmed) {
+      staleDraftStrikes.current.delete(sessionId)
+      try {
+        localStorage.removeItem(DRAFT_STORE_PREFIX + sessionId)
+      } catch {
+        // 隐私模式/配额异常：下一轮再试
+      }
+    }
+    setDrafts(readAllDrafts())
+  }, [inventoryVersion, allSessionIds, hostSessions, archivedSet, currentSessionId])
+
+  // 归档会话的待处理标记直接清掉：归档的语义就是"不想再被它提醒"。
+  useEffect(() => {
+    if (archivedSet.size === 0) return
+    let changed = false
+    for (const sessionId of Object.keys(pendingMarks)) {
+      if (!archivedSet.has(sessionId)) continue
+      clearPendingMark(sessionId)
+      changed = true
+    }
+    if (changed) setPendingMarks(readPendingMarks())
+  }, [archivedSet, pendingMarks])
 
   /**
    * 点面板外的任何地方 → 立刻收起（锁定中不收）。
@@ -1012,6 +1186,8 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
     const info = sessionInfoOf(sid)
     // 子代理/Worker 会话不进入卡片清单。
     if (isInternalSession(sid)) continue
+    // 归档会话不补卡：它已经不在侧栏正常清单里，补出来就是幽灵卡。
+    if (archivedSet.has(sid)) continue
     if (items.some((card) => card.sessionId === sid)) continue
     const hasDraft = hasDraftFor(sid)
     const hasJobs = hasBackgroundWork(sid)
@@ -1045,9 +1221,88 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
     viewSessionInfo[host.sessionId] = { displayTitle: host.title, cwd: host.cwd }
   }
 
+  // 待处理标题/工作区回填：头部按钮标记时拿不到标题，面板拿到快照后补上；
+  // 会话彻底消失后，灰卡就靠这份存储值显示"它以前叫什么"。
+  useEffect(() => {
+    if (Object.keys(pendingMarks).length === 0) return
+    let changed = false
+    for (const [sessionId, mark] of Object.entries(pendingMarks)) {
+      if (mark.title !== undefined && mark.workspace !== undefined) continue
+      const info = viewSessionInfo[sessionId]
+      if (info === undefined) continue
+      if (updatePendingMeta(sessionId, {
+        title: info.displayTitle,
+        workspace: info.cwd ? basename(info.cwd) : undefined,
+      })) changed = true
+    }
+    if (changed) setPendingMarks(readPendingMarks())
+  // viewSessionInfo 每轮都是新对象，依赖它的两个数据源即可。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingMarks, hostSessions, sessionTitles])
+
+  /**
+   * 幽灵标记清理：会话被删除后，待处理里会剩下点不开的卡。
+   *
+   * 只在 `/dingo.sessions` 清单可信时判（非空且没被 200 上限截断），连续两轮
+   * 都查不到才删——否则 RPC 瞬时失败/清单还没加载完就会误删你标的东西。
+   */
+  const pendingStaleStrikes = useRef(new Map<string, number>())
+  const lastPendingStrikeVersion = useRef(-1)
+  useEffect(() => {
+    if (inventoryVersion === 0 || inventoryVersion === lastPendingStrikeVersion.current) return
+    lastPendingStrikeVersion.current = inventoryVersion
+    if (hostSessions.length === 0 || hostSessions.length >= PENDING_INVENTORY_CAP) return
+    const live = new Set<string>([
+      ...hostSessions.map((item) => item.sessionId),
+      ...allSessionIds.map(String),
+    ])
+    const keepCurrent = currentSessionId === undefined ? undefined : String(currentSessionId)
+    let changed = false
+    for (const sessionId of Object.keys(pendingMarks)) {
+      if (sessionId === keepCurrent || live.has(sessionId)) {
+        pendingStaleStrikes.current.delete(sessionId)
+        continue
+      }
+      const strikes = (pendingStaleStrikes.current.get(sessionId) ?? 0) + 1
+      if (strikes < 2) {
+        pendingStaleStrikes.current.set(sessionId, strikes)
+        continue
+      }
+      pendingStaleStrikes.current.delete(sessionId)
+      clearPendingMark(sessionId)
+      changed = true
+    }
+    if (changed) setPendingMarks(readPendingMarks())
+  }, [inventoryVersion, hostSessions, allSessionIds, currentSessionId, pendingMarks])
+
+  /** 标记/取消标记：把当前快照的标题、工作区一起存下，灰卡时还能认出来。 */
+  const handleTogglePending = (card: SessionCardView, mark: boolean): void => {
+    if (mark) {
+      const info = viewSessionInfo[card.sessionId]
+      const result = setPendingMark(card.sessionId, {
+        title: info?.displayTitle ?? card.sessionTitle,
+        workspace: info?.cwd ? basename(info.cwd) : card.workspaceTitle,
+      })
+      if (result === 'limit') {
+        setNotice(`待处理最多 ${PENDING_LIMIT} 个，先完成一个吧`)
+        if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current)
+        noticeTimer.current = setTimeout(() => {
+          noticeTimer.current = undefined
+          setNotice(null)
+        }, 3000)
+      } else if (result === 'ok') {
+        setNotice(null)
+      }
+    } else {
+      clearPendingMark(card.sessionId)
+    }
+    setPendingMarks(readPendingMarks())
+  }
+
   // 防御性去重：避免同一个会话因 host 卡片 + 客户端补卡出现两张。
   const seenPanel = new Set<string>()
   const panelItems = [...items, ...syntheticCards].filter((card) => {
+    if (archivedSet.has(card.sessionId)) return false
     if (seenPanel.has(card.sessionId)) return false
     seenPanel.add(card.sessionId)
     return true
@@ -1079,23 +1334,24 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
 
   /** 某张卡片的统计桶（排序/计数/卡片配色共用同一判据）。 */
   const bucketOf = (card: SessionCardView) =>
-    summaryBucket(card, currentSessionId, hasDraftFor, isWaiting)
+    summaryBucket(card, currentSessionId, hasDraftFor, isWaiting, hasPendingFor)
 
   // 排序：草稿/后台等待/中间输出等 client 侧状态一起参与（当前对话不吃提醒类排序）。
   const sortedItems = [...panelItems].sort(
-    (a, b) => cardRank(a, hasDraftFor, isWaiting, currentSessionId)
-      - cardRank(b, hasDraftFor, isWaiting, currentSessionId),
+    (a, b) => cardRank(a, hasDraftFor, isWaiting, currentSessionId, hasPendingFor)
+      - cardRank(b, hasDraftFor, isWaiting, currentSessionId, hasPendingFor),
   )
 
   // 互斥统计：每个会话只归入一个最高优先级桶。
-  const counts = { error: 0, question: 0, draft: 0, answered: 0, waiting: 0, intermediate: 0, running: 0, normal: 0 }
+  const counts = { error: 0, question: 0, draft: 0, answered: 0, pending: 0, waiting: 0, intermediate: 0, running: 0, normal: 0 }
   for (const card of panelItems) {
-    const bucket = summaryBucket(card, currentSessionId, hasDraftFor, isWaiting)
+    const bucket = summaryBucket(card, currentSessionId, hasDraftFor, isWaiting, hasPendingFor)
     if (bucket) counts[bucket]++
   }
   const errors = counts.error
   const questions = counts.question
   const answers = counts.answered
+  const pendingCount = counts.pending
   const running = counts.running
   const normal = counts.normal
   const waiting = counts.waiting
@@ -1250,6 +1506,15 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
             {priorityCount > 0 && <span style={styles.count}>{priorityCount}</span>}
           </span>
         )}
+        {/* 待处理计数：手机药丸宽度紧张，折叠态不显示（展开的面板标题里有）。 */}
+        {!floating && pendingCount > 0 && (
+          <span style={styles.unit} title="待处理">
+            <span style={styles.bookmarkColor}>
+              <BookmarkIcon filled />
+            </span>
+            <span style={styles.count}>{pendingCount}</span>
+          </span>
+        )}
         {running > 0 && (
           <span style={styles.unit}>
             <span style={styles.spinner} />
@@ -1317,7 +1582,10 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
           onMouseLeave={scheduleLeaveClose}
         >
           <div style={styles.panelHeader}>
-            <span style={styles.panelHint}>{panelItems.length} 个会话</span>
+            <span style={styles.panelHint}>
+              {panelItems.length} 个会话
+              {pendingCount > 0 ? ` · 待处理 ${pendingCount}` : ''}
+            </span>
             <button
               type="button"
               className="lv-fb-pin"
@@ -1333,23 +1601,42 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
               <PinIcon pinned={locked} />
             </button>
           </div>
+          {notice !== null && (
+            <div style={styles.notice} role="status">{notice}</div>
+          )}
           {sortedItems.length === 0 ? (
             <div style={styles.empty}>暂无活跃会话</div>
           ) : (
-            sortedItems.map((card) => (
-              <DetailedCard
-                key={card.sessionId}
-                card={card}
-                sessionTitles={viewSessionInfo as Record<string, { displayTitle?: string }> | undefined}
-                isCurrent={card.sessionId === currentSessionId}
-                bucket={bucketOf(card)}
-                draftText={bucketOf(card) === 'draft' ? draftOf(card.sessionId) : undefined}
-                dsJobsCount={backgroundJobCount(card.sessionId)}
-                swarmWaveCounts={card.swarmWaveCounts ?? []}
-                onOpen={handleOpenSession}
-                onDismiss={handleDismiss}
-              />
-            ))
+            sortedItems.map((card, index) => {
+              const bucket = bucketOf(card)
+              const previous = sortedItems[index - 1]
+              const startsPendingBlock = bucket === 'pending'
+                && (previous === undefined || bucketOf(previous) !== 'pending')
+              return (
+                <Fragment key={card.sessionId}>
+                  {startsPendingBlock && (
+                    <div style={styles.pendingHeader}>
+                      <BookmarkIcon filled />
+                      <span style={styles.pendingTitle}>待处理</span>
+                      <span style={styles.pendingBadge}>{pendingCount}</span>
+                    </div>
+                  )}
+                  <DetailedCard
+                    card={card}
+                    sessionTitles={viewSessionInfo as Record<string, { displayTitle?: string }> | undefined}
+                    isCurrent={card.sessionId === currentSessionId}
+                    bucket={bucket}
+                    draftText={bucket === 'draft' ? draftOf(card.sessionId) : undefined}
+                    marked={hasPendingFor(card.sessionId)}
+                    dsJobsCount={backgroundJobCount(card.sessionId)}
+                    swarmWaveCounts={card.swarmWaveCounts ?? []}
+                    onOpen={handleOpenSession}
+                    onDismiss={handleDismiss}
+                    onTogglePending={handleTogglePending}
+                  />
+                </Fragment>
+              )
+            })
           )}
         </div>
       )}
@@ -1411,6 +1698,28 @@ function PinIcon({ pinned }: { pinned: boolean }): JSX.Element {
   )
 }
 
+/**
+ * 书签图标：实心 = 已标为待处理；空心 = 可标记。
+ *
+ * 跟随 currentColor：实心用 `--lv-fb-text`，空心用 `--lv-fb-text-dim`，
+ * 与图钉同一个理由——emoji 书签是彩色位图，不跟主题也不能表达两种状态。
+ * @param filled - 是否实心。
+ * @param size - 边长（px）。
+ */
+function BookmarkIcon({ filled, size = 10 }: { filled: boolean; size?: number }): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false" style={{ display: 'block' }}>
+      <path
+        d="M7 4h10a1 1 0 0 1 1 1v16l-6-4-6 4V5a1 1 0 0 1 1-1z"
+        fill={filled ? 'currentColor' : 'none'}
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
 /** 悬浮面板里的详细卡片：彩色、完整工作区名 + 对话名 + 关闭。 */
 function DetailedCard({
   card,
@@ -1418,25 +1727,42 @@ function DetailedCard({
   isCurrent,
   bucket,
   draftText,
+  marked,
   dsJobsCount,
   swarmWaveCounts,
   onOpen,
   onDismiss,
+  onTogglePending,
 }: {
   card: SessionCardView
   sessionTitles?: Record<string, { displayTitle?: string; cwd?: string }>
   isCurrent?: boolean
-  bucket?: 'error' | 'question' | 'draft' | 'answered' | 'waiting' | 'intermediate' | 'running' | 'normal'
+  bucket?: SummaryBucket
   /** 草稿正文（草稿卡上直接显示你留的那几个字，面板即待办清单）。 */
   draftText?: string
+  /** 是否已标为待处理（右侧书签实心、出现「完成」）。 */
+  marked?: boolean
   dsJobsCount?: number
   swarmWaveCounts?: number[]
   onOpen: (card: SessionCardView) => void
   onDismiss: (sessionId: string) => void
+  onTogglePending: (card: SessionCardView, mark: boolean) => void
 }): JSX.Element {
   const title = card.sessionTitle ?? sessionTitles?.[card.sessionId]?.displayTitle ?? ''
   const cwd = sessionTitles?.[card.sessionId]?.cwd
   const workspaceTitle = card.workspaceTitle ?? (cwd ? basename(cwd) : undefined)
+  /** 右键菜单位置（fixed 坐标；面板 overflow 裁不到它）。 */
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  useEffect(() => {
+    if (menu === null) return () => {}
+    const close = (event: PointerEvent): void => {
+      // 菜单项自己的 pointerdown 也会走到捕获阶段；不排除它的话菜单会在 click 前消失。
+      if (event.target instanceof Element && event.target.closest('.lv-fb-menu')) return
+      setMenu(null)
+    }
+    document.addEventListener('pointerdown', close, true)
+    return () => document.removeEventListener('pointerdown', close, true)
+  }, [menu])
   return (
     <div
       className={`lv-fb__full lv-fb--${card.status}`}
@@ -1445,7 +1771,21 @@ function DetailedCard({
         ...bucketCardStyle(bucket, card.status),
       }}
       data-status={card.status}
+      data-pending={marked ? 'true' : undefined}
       onClick={() => onOpen(card)}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const width = 132
+        const height = 34
+        const x = typeof window === 'undefined'
+          ? event.clientX
+          : Math.min(event.clientX, window.innerWidth - width - 8)
+        const y = typeof window === 'undefined'
+          ? event.clientY
+          : Math.min(event.clientY, window.innerHeight - height - 8)
+        setMenu({ x: Math.max(8, x), y: Math.max(8, y) })
+      }}
     >
       {isCurrent && <span style={styles.currentBar} />}
       {isCurrent && <span style={styles.currentTag}>当前</span>}
@@ -1479,18 +1819,70 @@ function DetailedCard({
           <span style={styles.draftLine}>✎ {truncate(draftText, 28)}</span>
         )}
       </span>
-      <button
-        type="button"
-        title="关闭"
-        aria-label="关闭"
-        style={styles.close}
-        onClick={(event) => {
-          event.stopPropagation()
-          onDismiss(card.sessionId)
-        }}
-      >
-        ×
-      </button>
+      <span className="lv-fb-actions" style={styles.actions}>
+        {marked && (
+          <button
+            type="button"
+            className="lv-fb-act lv-fb-act--on"
+            title="完成（移出待处理）"
+            aria-label="完成"
+            style={{ ...styles.act, ...styles.actDone }}
+            onClick={(event) => {
+              event.stopPropagation()
+              onTogglePending(card, false)
+            }}
+          >
+            ✓
+          </button>
+        )}
+        <button
+          type="button"
+          className={`lv-fb-act lv-fb-bookmark${marked ? ' lv-fb-act--on' : ''}`}
+          title={marked ? '移出待处理' : '标记为待处理'}
+          aria-label={marked ? '移出待处理' : '标记为待处理'}
+          aria-pressed={marked === true}
+          style={{ ...styles.bookmarkButton, ...(marked ? { color: 'var(--lv-fb-text)' } : {}) }}
+          onClick={(event) => {
+            event.stopPropagation()
+            onTogglePending(card, marked !== true)
+          }}
+        >
+          <BookmarkIcon filled={marked === true} />
+        </button>
+        <button
+          type="button"
+          title="关闭"
+          aria-label="关闭"
+          style={styles.close}
+          onClick={(event) => {
+            event.stopPropagation()
+            onDismiss(card.sessionId)
+          }}
+        >
+          ×
+        </button>
+      </span>
+      {menu !== null && (
+        <div
+          className="lv-fb-menu"
+          style={{ ...styles.menu, left: menu.x, top: menu.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="lv-fb-menu-item"
+            style={styles.menuItem}
+            onClick={(event) => {
+              event.stopPropagation()
+              onTogglePending(card, marked !== true)
+              setMenu(null)
+            }}
+          >
+            {marked === true ? '移出待处理' : '加入待处理'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -1523,9 +1915,11 @@ function statusCardStyle(status: SessionCardStatus): React.CSSProperties {
 
 /** 按互斥统计桶决定卡片视觉，保证“统计看到什么颜色，卡片就是什么颜色”。 */
 function bucketCardStyle(
-  bucket: 'error' | 'question' | 'draft' | 'answered' | 'waiting' | 'intermediate' | 'running' | 'normal' | undefined,
+  bucket: SummaryBucket | undefined,
   fallback: SessionCardStatus,
 ): React.CSSProperties {
+  // 待处理不改卡片配色（沿用底层状态），只多一枚实心书签——不新增语义色。
+  if (bucket === 'pending') return statusCardStyle(fallback)
   if (bucket === 'draft') return tinted('var(--lv-fb-draft)', 65)
   if (bucket === 'waiting') return tinted('var(--lv-fb-waiting)', 65)
   if (bucket === 'intermediate') return tinted('var(--lv-fb-intermediate)', 60)
@@ -1875,6 +2269,111 @@ const styles: Record<string, React.CSSProperties> = {
     lineHeight: '16px',
     cursor: 'pointer',
     padding: 0,
+  },
+  /** 卡片右侧动作区：完成 / 书签 / 关闭。 */
+  actions: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 0,
+  },
+  act: {
+    flexShrink: 0,
+    width: 20,
+    height: 18,
+    borderRadius: 4,
+    border: 'none',
+    background: 'transparent',
+    color: 'var(--lv-fb-text-dim)',
+    fontSize: 12,
+    lineHeight: '18px',
+    cursor: 'pointer',
+    padding: 0,
+  },
+  actDone: {
+    color: 'var(--lv-fb-text)',
+    fontWeight: 700,
+  },
+  bookmarkButton: {
+    flexShrink: 0,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 20,
+    height: 18,
+    borderRadius: 4,
+    border: 'none',
+    background: 'transparent',
+    color: 'var(--lv-fb-text-dim)',
+    lineHeight: 0,
+    cursor: 'pointer',
+    padding: 0,
+  },
+  /** 折叠条上的书签计数：图标取正文色，不用强调色。 */
+  bookmarkColor: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    color: 'var(--lv-fb-text)',
+  },
+  /** 待处理区块标题：书签 + 名称 + 计数，底部一条细分隔线把它和上面的草稿卡分开。 */
+  pendingHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+    marginTop: 4,
+    padding: '2px 10px 5px',
+    borderBottom: '1px solid var(--lv-fb-border)',
+    color: 'var(--lv-fb-text)',
+  },
+  pendingTitle: {
+    fontSize: 11,
+    fontWeight: 600,
+    letterSpacing: '0.02em',
+  },
+  pendingBadge: {
+    fontSize: 10,
+    lineHeight: '15px',
+    padding: '0 6px',
+    borderRadius: 999,
+    color: 'var(--lv-fb-text-dim)',
+    background: 'color-mix(in oklab, var(--lv-fb-text-dim) 14%, transparent)',
+  },
+  /** 右键菜单：fixed 定位，逃出面板的 overflow 裁剪。 */
+  menu: {
+    position: 'fixed',
+    zIndex: 2147483000,
+    minWidth: 132,
+    padding: 4,
+    borderRadius: 8,
+    border: '1px solid var(--lv-fb-border)',
+    background: 'var(--lv-fb-panel)',
+    boxShadow: 'var(--lv-fb-pill-shadow)',
+  },
+  menuItem: {
+    display: 'block',
+    width: '100%',
+    padding: '6px 10px',
+    border: 'none',
+    borderRadius: 6,
+    background: 'transparent',
+    color: 'var(--lv-fb-text)',
+    fontSize: 12,
+    lineHeight: 1.4,
+    textAlign: 'left',
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+  },
+  /** 面板顶部的一次性提示（例如待处理已满 50 条）。 */
+  notice: {
+    margin: '0 10px',
+    padding: '4px 8px',
+    borderRadius: 6,
+    color: 'var(--lv-fb-text)',
+    background: 'color-mix(in oklab, var(--lv-fb-text-dim) 14%, transparent)',
+    fontSize: 11,
+    lineHeight: 1.4,
+    flexShrink: 0,
   },
 }
 

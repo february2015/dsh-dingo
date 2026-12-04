@@ -1,8 +1,39 @@
-# dsh-dingo 2.6
+# dsh-dingo 2.7
 
 **English** | [中文](README.zh.md)
 
 **Ding + Go** — a DSH plugin for session cards, auto-naming, sounds, and deep links.
+
+## 2.7.0 (pending: an explicit bookmark, ranked right below drafts)
+
+- New **Pending** state. Mark/unmark from three places: the bookmark button in the session header,
+  the hover bookmark on a card, or the card's context menu.
+- Ranking is now `error > question > to-read > draft > pending > waiting > intermediate > running > normal`.
+  A marked session that has its own draft or rises to to-read/question/error still shows at that
+  higher position (bookmark kept) and falls back to the pending block once cleared — marking never
+  hides a red card.
+- The panel gets its own `Pending · N` block after the draft cards; marked cards show a `✓ complete`
+  action on hover.
+- Opening a session does **not** clear the mark; only complete, unmark, archive, or delete does.
+- Marks live in `localStorage['dsh-dingo.pending.v1']`, sync across tabs, capped at 50 entries.
+- The summary pill adds a bookmark count (hidden on phones — no room).
+- Tests 121 → **130** (pending ranking/buckets, store parsing and cap).
+
+## 2.6.1 (archived sessions stop leaving ghost cards) — shipped inside 2.7.0; 2.6.1 itself was never published
+
+- Archiving a session in DSH is not a delete: the host only records the id in
+  `workspaceRegistry.archivedSessionIds`, keeps the session log and its `sessionIds` slot
+  (un-archive restores the position) and never emits `session/disposed`. The session list stayed
+  in the client store, so a session with a leftover `dsh.conversation.<id>` draft kept a synthetic
+  draft card forever — and since draft cards rank above 待阅读 and 执行中, that ghost could sit at
+  the top of the panel permanently (`×` only hides it for five minutes).
+- `/dingo.feedback` now returns `archivedSessionIds`, and `cardViews()` filters them out at the
+  single exit point (event cards, seeded cards and the current-session card alike): archive now
+  means "stop reminding me". Un-archiving brings the same card back without a new event.
+- The client skips archived ids in synthetic cards and adds a conservative draft GC: a
+  `dsh.conversation.*` key is removed only after two consecutive inventory refreshes still don't
+  know the session, and never for archived sessions or the session you're in.
+- Tests 116 → **121** (archive filtering + un-archive revival, stale-draft selection).
 
 ## 2.6.0 (follows the host theme)
 
@@ -60,6 +91,7 @@
 - Multiple statuses with colors and priority ordering
 - Compact summary pill + hover detail panel
 - Draft detection for every session (usable as a todo list)
+- Pending bookmarks (below drafts, above waiting)
 - Background job / subagent / swarm waiting state
 - Current workspace label
 - Background task count display
@@ -76,10 +108,11 @@
 | 2 | Question | needs your answer | orange |
 | 3 | To Read | completed and needs reading | green |
 | 4 | Draft | any non-current session has unsent input | purple |
-| 5 | Waiting | main done, background/subtasks/swarm still running | teal |
-| 6 | Intermediate | running with partial output | cyan |
-| 7 | Running | running | blue spinner |
-| 8 | Normal | completed and seen | grey |
+| 5 | Pending | you bookmarked it as "do later" | none (keeps its own status colour + solid bookmark) |
+| 6 | Waiting | main done, background/subtasks/swarm still running | teal |
+| 7 | Intermediate | running with partial output | cyan |
+| 8 | Running | running | blue spinner |
+| 9 | Normal | completed and seen | grey |
 
 > Typing in the current session is a normal state and does not trigger the draft reminder; after switching away, the previous session's draft becomes a purple reminder again.
 >
@@ -95,6 +128,10 @@
 > **Use it as a todo list**: leave a few words ("TODO later") in a session you are not working on; it stays a purple
 > draft in the panel, and the card shows those words (`✎ TODO later`), until you come back and continue from there.
 >
+> **Pending (🔖)** differs from a draft: a draft is "something is already typed"; pending is "nothing typed yet,
+> but do not forget". It ranks below draft and above waiting, keeps the session's own status icon, and only adds a
+> solid bookmark.
+>
 - **The pill is draggable on phones**: press and drag it anywhere; the position is stored in localStorage and survives
   a refresh. The panel is clamped into the screen from the drop point (pixel-clamped horizontally, flipped upward and
   height-capped when there is no room below). The pill drops the "N active sessions" text on phones to save width.
@@ -105,6 +142,23 @@
 - The narrow-screen floating pill is mounted by the plugin itself and has no `useSessions`; the host therefore also
 > serves `/dingo.sessions` (a compact `sessionController.list()` view, refreshed every 5s, capped at 200 entries), so
 > draft-only sessions and their titles show up on the phone as well.
+
+## Pending (🔖)
+
+An explicit bookmark for "not started yet, but do not forget" — one tier below draft, one above waiting.
+
+| What you want | Where to click |
+|---|---|
+| Mark / unmark | bookmark button in the session header; bookmark on card hover; card context menu |
+| Complete (remove) | `✓` on a marked card's hover, the bookmark again, or "remove from pending" in the context menu |
+
+- The panel renders a separate `Pending · N` block after the draft cards and before the waiting/running
+  groups; the block is absent when nothing is marked.
+- Opening a session does **not** clear its mark — taking a look is not the same as being done. Only
+  complete, unmark, archive, or delete ends it.
+- Marks live in `localStorage['dsh-dingo.pending.v1']`, sync across tabs in the same browser, capped at 50.
+- A marked session with its own draft, or one that rises to to-read/question/error, shows at that higher
+  position first (bookmark kept) and returns to the pending block afterwards.
 
 ## Usage
 

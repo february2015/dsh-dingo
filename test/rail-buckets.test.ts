@@ -11,6 +11,7 @@ import {
   draftTextFrom,
   readAllDrafts,
   readStoredPillPosition,
+  staleDraftSessionIds,
   summaryBucket,
   type SessionCardView,
   type SessionCardStatus,
@@ -85,15 +86,53 @@ describe('cardRank', () => {
   it('当前对话不因草稿/等待被顶到最前', () => {
     const drafting = (id: string): boolean => id === 'cur'
     expect(cardRank(card('cur', 'answered'), drafting, noWait, 'cur')).toBe(2)
-    expect(cardRank(card('cur', 'normal'), drafting, noWait, 'cur')).toBe(7)
-    expect(cardRank(card('cur', 'normal'), noDraft, (id) => id === 'cur', 'cur')).toBe(7)
+    expect(cardRank(card('cur', 'normal'), drafting, noWait, 'cur')).toBe(8)
+    expect(cardRank(card('cur', 'normal'), noDraft, (id) => id === 'cur', 'cur')).toBe(8)
   })
 
-  it('其他对话：待阅读(2) > 草稿(3) > 等待(4)', () => {
+  it('其他对话：待阅读(2) > 草稿(3) > 待处理(4) > 等待(5)', () => {
     const drafting = (id: string): boolean => id === 'b'
     expect(cardRank(card('b', 'answered'), drafting, noWait, 'cur')).toBe(2)
     expect(cardRank(card('b', 'normal'), drafting, noWait, 'cur')).toBe(3)
-    expect(cardRank(card('b', 'normal'), noDraft, (id) => id === 'b', 'cur')).toBe(4)
+    expect(cardRank(card('b', 'normal'), noDraft, (id) => id === 'b', 'cur')).toBe(5)
+  })
+})
+
+describe('待处理（pending）', () => {
+  const noPending = (): boolean => false
+  const marked = (id: string): boolean => id === 'b'
+
+  it('排序：草稿之后、等待/中间输出之前', () => {
+    expect(cardRank(card('b', 'normal'), noDraft, noWait, 'cur', marked)).toBe(4)
+    expect(cardRank(card('b', 'running'), noDraft, noWait, 'cur', marked)).toBe(4)
+    expect(cardRank(card('b', 'normal'), noDraft, (id) => id === 'b', 'cur', marked)).toBe(4)
+    expect(cardRank(card('b', 'running', { hasIntermediate: true }), noDraft, noWait, 'cur', marked)).toBe(4)
+    // 更高档位照旧压过它：异常/疑问/待阅读/草稿
+    expect(cardRank(card('b', 'error'), noDraft, noWait, 'cur', marked)).toBe(0)
+    expect(cardRank(card('b', 'answered'), noDraft, noWait, 'cur', marked)).toBe(2)
+    expect(cardRank(card('b', 'normal'), (id) => id === 'b', noWait, 'cur', marked)).toBe(3)
+  })
+
+  it('归桶：只有「普通」会话才进待处理区块', () => {
+    expect(summaryBucket(card('b', 'normal'), 'cur', noDraft, noWait, marked)).toBe('pending')
+    expect(summaryBucket(card('b', 'normal'), 'cur', noDraft, (id) => id === 'b', marked)).toBe('pending')
+    expect(summaryBucket(card('b', 'running'), 'cur', noDraft, noWait, marked)).toBe('pending')
+    expect(summaryBucket(card('b', 'running', { hasIntermediate: true }), 'cur', noDraft, noWait, marked)).toBe('pending')
+    // 已有草稿/待阅读/异常时按更高档位显示，不重复出现在待处理区块
+    expect(summaryBucket(card('b', 'normal'), 'cur', (id) => id === 'b', noWait, marked)).toBe('draft')
+    expect(summaryBucket(card('b', 'answered'), 'cur', noDraft, noWait, marked)).toBe('answered')
+    expect(summaryBucket(card('b', 'question'), 'cur', noDraft, noWait, marked)).toBe('question')
+    expect(summaryBucket(card('b', 'error'), 'cur', noDraft, noWait, marked)).toBe('error')
+  })
+
+  it('当前对话标记后也进待处理（不吃当前对话的抑制规则）', () => {
+    expect(summaryBucket(card('cur', 'answered'), 'cur', noDraft, noWait, (id) => id === 'cur')).toBe('pending')
+    expect(summaryBucket(card('cur', 'running'), 'cur', noDraft, noWait, (id) => id === 'cur')).toBe('pending')
+  })
+
+  it('没标记时旧行为不变', () => {
+    expect(summaryBucket(card('b', 'normal'), 'cur', noDraft, noWait, noPending)).toBe('normal')
+    expect(cardRank(card('b', 'normal'), noDraft, noWait, 'cur', noPending)).toBe(8)
   })
 })
 
@@ -110,6 +149,28 @@ describe('草稿存储解析', () => {
 
   it('无 localStorage 时返回空表而不是抛错', () => {
     expect(readAllDrafts()).toEqual({})
+  })
+})
+
+describe('草稿 GC：失效会话的残留键', () => {
+  const live = new Set(['s-live'])
+  const archived = new Set(['s-archived'])
+
+  it('只清既不在活跃清单、也不在归档集里的会话', () => {
+    expect(staleDraftSessionIds(['s-live', 's-archived', 's-gone'], live, archived)).toEqual(['s-gone'])
+  })
+
+  it('归档会话的草稿要保留（归档 ≠ 失效，取消归档还能接着写）', () => {
+    expect(staleDraftSessionIds(['s-archived'], live, archived)).toEqual([])
+  })
+
+  it('当前打开的会话永不清（清单没加载完时防误删）', () => {
+    expect(staleDraftSessionIds(['s-current'], live, archived, 's-current')).toEqual([])
+    expect(staleDraftSessionIds(['s-current'], live, archived, 's-other')).toEqual(['s-current'])
+  })
+
+  it('空 id 不计', () => {
+    expect(staleDraftSessionIds([''], live, archived)).toEqual([])
   })
 })
 
