@@ -1754,7 +1754,7 @@ function DetailedCard({
   bucket?: SummaryBucket
   /** 草稿正文（草稿卡上直接显示你留的那几个字，面板即待办清单）。 */
   draftText?: string
-  /** 是否已标为待处理（右侧书签实心、出现「完成」）。 */
+  /** 是否已标为待处理（右侧书签实心；再点一次移出）。 */
   marked?: boolean
   dsJobsCount?: number
   swarmWaveCounts?: number[]
@@ -1834,21 +1834,6 @@ function DetailedCard({
         )}
       </span>
       <span className="lv-fb-actions" style={styles.actions}>
-        {marked && (
-          <button
-            type="button"
-            className="lv-fb-act lv-fb-act--on"
-            title="完成（移出待处理）"
-            aria-label="完成"
-            style={{ ...styles.act, ...styles.actDone }}
-            onClick={(event) => {
-              event.stopPropagation()
-              onTogglePending(card, false)
-            }}
-          >
-            ✓
-          </button>
-        )}
         <button
           type="button"
           className={`lv-fb-act lv-fb-bookmark${marked ? ' lv-fb-act--on' : ''}`}
@@ -2303,10 +2288,6 @@ const styles: Record<string, React.CSSProperties> = {
     lineHeight: '18px',
     cursor: 'pointer',
     padding: 0,
-  },
-  actDone: {
-    color: 'var(--lv-fb-text)',
-    fontWeight: 700,
   },
   bookmarkButton: {
     flexShrink: 0,

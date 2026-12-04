@@ -4,6 +4,14 @@
 
 **Ding + Go** — a DSH plugin for session cards, auto-naming, sounds, and deep links.
 
+## 2.8.1 (one bookmark, not two)
+
+- Removed the `✓ complete` button from marked cards. It did exactly what clicking the filled
+  bookmark does, so a marked card showed two icons side by side (bookmark + check) and looked like
+  two different states. One bookmark now means both "this is marked" and "click to remove"; the
+  context menu still offers "remove from pending", and archived/deleted sessions are still cleared
+  automatically.
+
 ## 2.8.0 (pending marks move to the host — shared across Chrome, Lite and the phone overlay)
 
 - The pending list is no longer a browser-local artifact. The host owns it
@@ -167,7 +175,7 @@ An explicit bookmark for "not started yet, but do not forget" — one tier below
 | What you want | Where to click |
 |---|---|
 | Mark / unmark | bookmark button in the session header; bookmark on card hover; card context menu |
-| Complete (remove) | `✓` on a marked card's hover, the bookmark again, or "remove from pending" in the context menu |
+| Remove from pending | click the filled bookmark again, or "remove from pending" in the context menu |
 
 - The panel renders a separate `Pending · N` block after the draft cards and before the waiting/running
   groups; the block is absent when nothing is marked.

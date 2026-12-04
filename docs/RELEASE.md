@@ -9,6 +9,8 @@
 > 2026-12-04 发布 **2.8.0**（待处理标记搬到宿主：`~/.dsh/dsh-dingo/pending.json` +
 > `/dingo pending` RPC，Chrome / DSH-Lite / 手机浮层共享；localStorage 降级为首屏缓存，
 > 首次运行一次性迁移）。
+> 2026-12-04 发布 **2.8.1**（去掉标记卡上重复的「✓ 完成」：与点实心书签完全同效，
+> 并排常驻像两个状态；只留书签承担标记/移出）。
 > 注意：默认 registry 是 npmmirror（`~/.npmrc`），token 只配在 `//registry.npmjs.org/` 下，
 > 故 `whoami` / `publish` 都必须显式加 `--registry=https://registry.npmjs.org/`。
 > 本文档记录完整发布流程与踩坑，方便后续发版直接照做。
