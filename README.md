@@ -4,6 +4,60 @@
 
 **Ding + Go** — a DSH plugin for session cards, auto-naming, sounds, and deep links.
 
+## Palette
+
+Dingo paints every state itself — card borders, rail dots, the bookmark glyph — so its colours are a
+closed system: **nine tokens, two themes, one meaning per hue**. Every token ships in both themes and
+components never invent a literal.
+
+![the dsh-dingo palette: nine semantic tokens in dark and light, with the shared card recipe](docs/assets/palette.svg)
+
+| token | state | dark | light | where it shows up |
+| --- | --- | --- | --- | --- |
+| `--lv-fb-brand` | running | `#60a5fa` | `#2563eb` | spinner and card edge while a turn executes |
+| `--lv-fb-intermediate` | intermediate output | `#22d3ee` | `#0891b2` | assistant text still streaming |
+| `--lv-fb-waiting` | waiting on background work | `#14b8a6` | `#0d9488` | jobs or tickets that have not landed |
+| `--lv-fb-success` | done, unread | `#22c55e` | `#16a34a` | a finished turn you have not looked at |
+| `--lv-fb-bookmark` | pending (marked) | `#c9a86a` | `#8a6a3b` | the filled bookmark and the pending card tint |
+| `--lv-fb-warn` | needs you | `#f59e0b` | `#d97706` | question cards, "this may be stuck" |
+| `--lv-fb-error` | failed | `#ef4444` | `#dc2626` | errors, the oops card |
+| `--lv-fb-draft` | draft | `#a855f7` | `#7c3aed` | text left in the composer |
+| `--lv-fb-idle` | normal | `#9ca3af` | `#6b7280` | nothing happening |
+
+The rules behind it, each of which used to be a bug:
+
+- **One meaning per hue.** No token is reused across two states and no state borrows another's
+  colour. `bookmark` exists because reusing a status colour left marked-but-idle sessions looking
+  identical to unmarked ones.
+- **Warm tokens must stay apart.** `bookmark` started at `#e0b04a` / `#a16207`, only ΔE 25 / 22 from
+  `warn` — two warm dots that close read as one signal in a 6 px rail. It is brass now
+  (`#c9a86a` / `#8a6a3b`, ΔE 43 / 45 from `warn`): still gold enough to read as "bookmarked", no
+  longer competing with amber.
+- **Both themes, always.** `test/theme-palette.test.ts` fails when a semantic token is missing from
+  either theme, when a literal leaks into a component, or when any of the nine drops below 3 : 1
+  against its own panel. Text runs at ≥ 7 : 1 (primary) and ≥ 4.5 : 1 (secondary).
+- **One card recipe.** A card is `border 60% / fill 14%` of its hue, so a new token inherits the
+  visual language instead of inventing one. Light-theme 600 tints sit near 3 : 1 on purpose: text
+  carries the meaning, colour only hints at it.
+- **No colour without a state.** Adding a hue means adding a bucket, a sort position, a test and
+  both literals — otherwise the palette grows a colour nobody can name.
+
+## 2.8.2 (a brass bookmark, and a panel that clears the chat)
+
+- **The bookmark is brass now**, `#c9a86a` (dark) / `#8a6a3b` (light) instead of `#e0b04a` /
+  `#a16207`. The first gold sat only ΔE 25 / 22 from the `warn` amber — at 6 px, a marked card and
+  a "needs you" card read as the same signal. Brass keeps the bookmark-warm feel at ΔE 43 / 45
+  from warn, and both themes still clear 3 : 1 on the panel.
+- **The palette is now documented** (see [Palette](#palette) above): nine tokens, both themes, the
+  card recipe, and the rules behind them. The WCAG test now covers all nine semantic tokens instead
+  of just four.
+- **The panel no longer hides under the chat when the sidebar is collapsed.** The sidebar column is
+  a `z-index: 0; overflow: hidden` stacking context, so a 297 px panel anchored to the 56 px rail
+  was clipped to a sliver *and* painted beneath the conversation. The collapsed-state panel now
+  portals to `body` with fixed positioning: horizontally clamped to the pill, opening up or down
+  depending on room, capped at 420 px tall and 240–300 px wide. Expanded sidebar and the phone
+  overlay keep their original DOM; outside-click dismissal also ignores the panel's own node.
+
 ## 2.8.1 (one bookmark, not two)
 
 - Removed the `✓ complete` button from marked cards. It did exactly what clicking the filled

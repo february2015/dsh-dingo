@@ -11,6 +11,9 @@
 > 首次运行一次性迁移）。
 > 2026-12-04 发布 **2.8.1**（去掉标记卡上重复的「✓ 完成」：与点实心书签完全同效，
 > 并排常驻像两个状态；只留书签承担标记/移出）。
+> 2026-12-04 发布 **2.8.2**（书签金退成黄铜 `#c9a86a` / `#8a6a3b`——初版与 warn 只差
+> ΔE 25/22；折叠侧栏时的面板 `createPortal` 到 `body` 改 fixed 夹边定位，不再被裁切/被对话盖住；
+> README 新增 Palette / 色谱章节，WCAG 测试覆盖全部 9 个语义色）。
 > 注意：默认 registry 是 npmmirror（`~/.npmrc`），token 只配在 `//registry.npmjs.org/` 下，
 > 故 `whoami` / `publish` 都必须显式加 `--registry=https://registry.npmjs.org/`。
 > 本文档记录完整发布流程与踩坑，方便后续发版直接照做。

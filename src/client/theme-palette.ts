@@ -39,6 +39,8 @@ interface LiteralPalette {
   readonly draftText: string
   readonly waiting: string
   readonly intermediate: string
+  /** 「已加书签」暖金色：只用于待处理卡底色与实心书签（见 pending-status-design §3.2）。 */
+  readonly bookmark: string
   readonly hoverBrightness: string
   readonly pillShadow: string
   readonly panelShadow: string
@@ -61,6 +63,7 @@ const DARK: LiteralPalette = {
   draftText: '#c084fc',
   waiting: '#14b8a6',
   intermediate: '#22d3ee',
+  bookmark: '#c9a86a',
   hoverBrightness: '1.15',
   pillShadow: '0 6px 20px rgba(0, 0, 0, 0.45)',
   panelShadow: '0 -8px 30px rgba(0, 0, 0, 0.45)',
@@ -89,6 +92,7 @@ const LIGHT: LiteralPalette = {
   draftText: '#6d28d9',
   waiting: '#0d9488',
   intermediate: '#0891b2',
+  bookmark: '#8a6a3b',
   hoverBrightness: '0.97',
   pillShadow: '0 6px 20px rgba(15, 23, 42, 0.18)',
   panelShadow: '0 -8px 30px rgba(15, 23, 42, 0.18)',
@@ -147,6 +151,7 @@ export function themeVars(scheme: ColorScheme, forced: boolean): Record<string, 
     '--lv-fb-draft-text': v.draftText,
     '--lv-fb-waiting': v.waiting,
     '--lv-fb-intermediate': v.intermediate,
+    '--lv-fb-bookmark': v.bookmark,
     '--lv-fb-hover-brightness': v.hoverBrightness,
     '--lv-fb-pill-shadow': v.pillShadow,
     '--lv-fb-panel-shadow': v.panelShadow,

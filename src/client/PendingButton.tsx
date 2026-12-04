@@ -128,7 +128,8 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
   },
   buttonMarked: {
-    color: 'var(--lv-fb-text)',
+    // 与面板里的实心书签同一个「书签金」，一眼看出它现在是已标记态。
+    color: 'var(--lv-fb-bookmark)',
   },
   toast: {
     position: 'absolute',

@@ -14,6 +14,7 @@
  * @module dsh-dingo/client/SessionCardRailCompact
  */
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { SessionListState } from '@deepseek-ai/dsh-client-runtime/client'
 import type { RpcCall } from './rpc.ts'
 import { resolveToneUrl, type ToneStyle } from './tones.ts'
@@ -387,7 +388,7 @@ function ensureStyles(): void {
     // 触摸设备没有 hover：动作区常显，否则手机上根本没法标记/完成。
     '@media (hover: none) { .lv-fb-act { opacity: 1; } }',
     '.lv-fb-bookmark { color: var(--lv-fb-text-dim); }',
-    '.lv-fb-bookmark[aria-pressed="true"] { color: var(--lv-fb-text); }',
+    '.lv-fb-bookmark[aria-pressed="true"] { color: var(--lv-fb-bookmark); }',
     '.lv-fb-menu-item:hover { filter: brightness(var(--lv-fb-hover-brightness, 1.15)); }',
     '@keyframes lv-fb-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
     '@keyframes lv-fb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }',
@@ -698,8 +699,13 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
   // × 关闭后的合成卡抑制：sessionId → 关闭时间戳。synth 卡会按
   // summary.running 每轮重新合成，若不加抑制，「× 关闭」看起来永远不好使。
   const syntheticDismissedAt = useRef(new Map<string, number>())
+  // 只靠「待处理」标记撑起来的卡（没有 running/草稿/未读等活跃原因）：
+  // 对这类卡点 × 等于连标记一起移出，否则下一秒它又被标记补回来。
+  const pendingOnlyIds = useRef(new Set<string>())
   // Rail 容器与悬浮面板状态
   const railRef = useRef<HTMLDivElement | null>(null)
+  /** 面板节点（折叠态会被 portal 到 body，点外面关闭时要连它一起判）。 */
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
   // 窄屏（手机）：DSH 的侧栏是抽屉，药丸挂在 sidebar.footer 里基本看不到 →
   // 切成右上角固定浮层，点开是同一份跨项目卡片列表。
@@ -967,6 +973,10 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
   const handleDismiss = (sessionId: string): void => {
     syntheticDismissedAt.current.set(String(sessionId), Date.now())
     void rpc.call('/dingo', 'feedback', { action: 'dismiss-card', sessionId }).catch(() => {})
+    // 标记是这张卡唯一的存在理由：关掉它就得把标记一起移出，否则立刻回生。
+    if (pendingOnlyIds.current.has(String(sessionId))) {
+      void clearPendingMark(String(sessionId)).catch(() => {})
+    }
   }
 
   useEffect(() => {
@@ -1121,7 +1131,11 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
     const onPointerDown = (event: PointerEvent): void => {
       if (panelLocked) return
       const rail = railRef.current
-      if (rail !== null && event.target instanceof Node && rail.contains(event.target)) return
+      if (event.target instanceof Node) {
+        if (rail !== null && rail.contains(event.target)) return
+        // 折叠态面板 portal 到了 body，不在 rail 子树里，必须单独判一次。
+        if (panelRef.current !== null && panelRef.current.contains(event.target)) return
+      }
       closePanel()
     }
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -1215,6 +1229,30 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
       updatedAt: Date.now(),
     })
   }
+  // 待处理补卡：标记是用户显式状态，必须自己撑起一张卡。会话没有任何活跃事件
+  // （running / 草稿 / 未读…）时，标记只存在宿主那一侧——不补卡的话面板里既没有
+  // 卡片也不计数，「待处理」区块永远是空的（Chrome / Lite 都一样）。
+  const cardedIds = new Set([...items, ...syntheticCards].map((card) => card.sessionId))
+  const pendingOnly = new Set<string>()
+  for (const [sessionId, mark] of Object.entries(pendingMarks)) {
+    if (cardedIds.has(sessionId)) continue
+    if (archivedSet.has(sessionId)) continue
+    if (isInternalSession(sessionId)) continue
+    const dismissedAt = syntheticDismissedAt.current.get(sessionId)
+    if (dismissedAt !== undefined && Date.now() - dismissedAt < SYNTHETIC_DISMISS_SUPPRESS_MS) continue
+    const info = sessionInfoOf(sessionId)
+    syntheticCards.push({
+      sessionId,
+      status: 'normal',
+      workspaceTitle: mark.workspace ?? (info?.cwd ? basename(info.cwd) : undefined),
+      sessionTitle: mark.title ?? info?.displayTitle,
+      createdAt: mark.markedAt,
+      updatedAt: mark.markedAt,
+    })
+    cardedIds.add(sessionId)
+    pendingOnly.add(sessionId)
+  }
+  pendingOnlyIds.current = pendingOnly
   /** 卡片标题/工作区兜底表：客户端 store 优先，宿主清单补齐。 */
   const viewSessionInfo: Record<string, { displayTitle?: string; cwd?: string }> = { ...(sessionTitles ?? {}) }
   for (const host of hostSessions) {
@@ -1421,6 +1459,49 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
         maxHeight: panelGeometry.maxHeight,
       }
 
+  /**
+   * 折叠态（图标栏）面板几何：rail 只有 56px 宽且被侧栏列的 `overflow: hidden`
+   * 裁切，绝对定位时 260px 的面板只剩左边一条边可见（放右边会跑出屏幕外）。
+   * 所以折叠态改成相对视口的 fixed 定位，按胶囊真实落点水平夹边、垂直选向限高——
+   * 与浮层同一套思路，只是宽度保持展开态的 260~300，不缩成小屏浮层。
+   */
+  const collapsedPanelStyle: React.CSSProperties = (() => {
+    if (floating || wide !== false || !panelOpen) return {}
+    const rect = railRef.current?.getBoundingClientRect()
+    if (rect === undefined) return {}
+    const margin = 8
+    const width = Math.min(300, Math.max(240, viewportSize.width - margin * 2))
+    const left = Math.min(Math.max(rect.left, margin), Math.max(margin, viewportSize.width - width - margin))
+    const spaceAbove = rect.top - margin
+    const spaceBelow = viewportSize.height - rect.top - rect.height - margin
+    const openUpward = spaceAbove >= spaceBelow || spaceBelow < 160
+    const maxHeight = Math.max(160, Math.min(420, openUpward ? spaceAbove : spaceBelow))
+    return {
+      position: 'fixed' as const,
+      left,
+      right: 'auto' as const,
+      ...(openUpward
+        ? { top: 'auto' as const, bottom: viewportSize.height - rect.top + 6 }
+        : { top: rect.top + rect.height + 6, bottom: 'auto' as const }),
+      width,
+      minWidth: 0,
+      maxHeight,
+      marginTop: 0,
+      marginBottom: 0,
+    }
+  })()
+
+  /**
+   * 折叠态面板必须挂到 body：侧栏列 `.pI_x6G_sidebarCol` 是
+   * `position: relative; z-index: 0; overflow: hidden` 的堆叠上下文，
+   * 面板留在里面会同时被裁切（左侧只剩一条边）和被主内容盖住（聊天文字透上来）。
+   * 展开态/浮层不需要动，保持原 DOM。
+   */
+  const panelToBody = wide === false && !floating && typeof document !== 'undefined'
+  /** 面板节点：折叠态 portal 到 body，其余原样内联。 */
+  const maybePortal = (node: JSX.Element): JSX.Element =>
+    panelToBody ? createPortal(node, document.body) : node
+
   const summaryStyle: React.CSSProperties = {
     // 展开态为独立全宽条（summaryBar）；折叠 rail / 窄屏浮层时缩回紧凑小胶囊。
     ...(wide === false || floating ? styles.summaryRail : styles.summaryBar),
@@ -1576,18 +1657,22 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
           <FullscreenIcon active={isFullscreen} />
         </button>
       )}
-      {panelOpen && (
+      {panelOpen && maybePortal((
         // 展开态面板与横条完全等宽（left/right 0 + 去掉 minWidth 撑宽）——
         // 永不越过条的右缘，任何侧边栏宽度下右侧都不会被遮掩/裁切；
         // rail 折叠态锚定小胶囊右缘、固定最小宽。
         <div
+          ref={panelRef}
           style={{
             ...styles.panel,
             ...(floating
               ? floatingPanelStyle
               : wide === false
-                ? { right: 0 }
+                ? collapsedPanelStyle
                 : { left: 0, right: 0, minWidth: 0 }),
+            // portal 到 body 后不再继承 rail 根节点上的 --lv-fb-*；body 只有宿主的
+            // --dsw-* token，所以必须自己把变量表挂上，并提到主内容之上。
+            ...(panelToBody ? { ...vars, zIndex: 9000, pointerEvents: 'auto' as const } : {}),
           }}
           onMouseEnter={() => {
             cancelLeaveClose()
@@ -1653,7 +1738,7 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
             })
           )}
         </div>
-      )}
+      ))}
     </div>
   )
 }
@@ -1840,7 +1925,7 @@ function DetailedCard({
           title={marked ? '移出待处理' : '标记为待处理'}
           aria-label={marked ? '移出待处理' : '标记为待处理'}
           aria-pressed={marked === true}
-          style={{ ...styles.bookmarkButton, ...(marked ? { color: 'var(--lv-fb-text)' } : {}) }}
+          style={{ ...styles.bookmarkButton, ...(marked ? { color: 'var(--lv-fb-bookmark)' } : {}) }}
           onClick={(event) => {
             event.stopPropagation()
             onTogglePending(card, marked !== true)
@@ -1917,8 +2002,9 @@ function bucketCardStyle(
   bucket: SummaryBucket | undefined,
   fallback: SessionCardStatus,
 ): React.CSSProperties {
-  // 待处理不改卡片配色（沿用底层状态），只多一枚实心书签——不新增语义色。
-  if (bucket === 'pending') return statusCardStyle(fallback)
+  // 待处理：书签金。低档位会话在待处理区块里全是没有活跃事件的「正常」卡，
+  // 不染色就和普通卡长得一模一样，标记过跟没标记过分不出来。
+  if (bucket === 'pending') return tinted('var(--lv-fb-bookmark)', 60)
   if (bucket === 'draft') return tinted('var(--lv-fb-draft)', 65)
   if (bucket === 'waiting') return tinted('var(--lv-fb-waiting)', 65)
   if (bucket === 'intermediate') return tinted('var(--lv-fb-intermediate)', 60)

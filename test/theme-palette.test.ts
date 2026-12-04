@@ -126,8 +126,19 @@ describe('字面色对比度（WCAG）', () => {
       expect(contrast(vars['--lv-fb-text-dim'], panel)).toBeGreaterThanOrEqual(4.5)
     })
 
-    it(`${scheme}：语义色（图标/圆点，非正文）≥ 3:1`, () => {
-      for (const name of ['--lv-fb-brand', '--lv-fb-error', '--lv-fb-warn', '--lv-fb-success'] as const) {
+    it(`${scheme}：九个语义色（图标/圆点，非正文）≥ 3:1`, () => {
+      const semantic = [
+        '--lv-fb-brand',
+        '--lv-fb-intermediate',
+        '--lv-fb-waiting',
+        '--lv-fb-success',
+        '--lv-fb-bookmark',
+        '--lv-fb-warn',
+        '--lv-fb-error',
+        '--lv-fb-draft',
+        '--lv-fb-idle',
+      ] as const
+      for (const name of semantic) {
         expect(contrast(vars[name], panel), `${scheme}${name}`).toBeGreaterThanOrEqual(3)
       }
     })
