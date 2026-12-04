@@ -1,8 +1,25 @@
-# dsh-dingo 2.7
+# dsh-dingo 2.8
 
 **English** | [中文](README.zh.md)
 
 **Ding + Go** — a DSH plugin for session cards, auto-naming, sounds, and deep links.
+
+## 2.8.0 (pending marks move to the host — shared across Chrome, Lite and the phone overlay)
+
+- The pending list is no longer a browser-local artifact. The host owns it
+  (`~/.dsh/dsh-dingo/pending.json`, atomic rename writes, capped at 50, corrupt files backed up
+  as `pending.json.corrupt-<ts>`), and every client talks to it through a new `/dingo pending`
+  RPC endpoint (`list / set / clear / update / migrate`).
+- So the mark set now follows **you**, not the browser profile: Chrome, DSH-Lite's WKWebView
+  (which has its own localStorage) and the phone overlay all read and write the same state,
+  synced at the rail's 1 s poll.
+- First run after upgrading is a one-time migration: the host is empty and `migrated=false`, so
+  each client hands over its old `localStorage['dsh-dingo.pending.v1']`; after that localStorage
+  is only a first-paint cache and never overwrites host state.
+- Writes are host-first: if the host is unreachable the mark is **not** written locally and the UI
+  toasts `同步失败，稍后再试` — no more "looks marked but isn't".
+- The host stamps `markedAt`, so ordering and the 50-entry cap stay consistent across clients.
+- Tests 130 → **156** (pending core/store/client, `/dingo.pending` RPC and validation).
 
 ## 2.7.0 (pending: an explicit bookmark, ranked right below drafts)
 
@@ -156,7 +173,8 @@ An explicit bookmark for "not started yet, but do not forget" — one tier below
   groups; the block is absent when nothing is marked.
 - Opening a session does **not** clear its mark — taking a look is not the same as being done. Only
   complete, unmark, archive, or delete ends it.
-- Marks live in `localStorage['dsh-dingo.pending.v1']`, sync across tabs in the same browser, capped at 50.
+- Marks live on the host (`/dingo pending`, `~/.dsh/dsh-dingo/pending.json`), shared by every client
+  (browser, Lite, phone overlay), capped at 50; localStorage is only a first-paint cache.
 - A marked session with its own draft, or one that rises to to-read/question/error, shows at that higher
   position first (bookmark kept) and returns to the pending block afterwards.
 

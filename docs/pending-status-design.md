@@ -1,10 +1,23 @@
-# dsh-dingo 2.7 设计：待处理（Pending）状态
+# dsh-dingo 待处理（Pending）状态设计
 
-> 状态：设计提案，未实现。等待确认后进入开发。
-> 日期：2026-12-04　目标版本：`dsh-dingo 2.7.0`
+> 状态：2.7.0 已实现；2.8.0 已把存储从客户端搬到宿主（见「2.8 修订」）。
+> 日期：2026-12-04　版本：`dsh-dingo 2.7.0`（初版）→ `2.8.0`（宿主持久化）
 > 修订（同日）：待处理下调到「需关注、草稿」之后；不做快捷键。
-> 涉及文件（实现时）：`src/client/SessionCardRailCompact.tsx`、`src/client/index.ts`，
-> 可能新增 `src/client/pending.ts`；host 端不新增接口。
+> 涉及文件：`src/client/SessionCardRailCompact.tsx`、`src/client/index.ts`、
+> `src/client/pending.ts`、`src/pending-core.ts`、`src/pending-store.ts`、`src/rpc.ts`、`src/index.ts`。
+
+## 2.8 修订：存储搬到宿主
+
+2.7 的假设「壳、浏览器、手机浮层同源，共享同一份 localStorage」对独立壳不成立：
+DSH-Lite 的 WKWebView 有自己独立的 WebsiteData，手机浮层同理。所以 2.8 起：
+
+- 权威副本在宿主：`${DSH_HOME:-~/.dsh}/dsh-dingo/pending.json`，`{v:1,items,migrated}`，
+  临时文件 + `rename` 原子写，写操作串行，坏 JSON 备份成 `pending.json.corrupt-<ts>` 后降级为空表；
+- 新端点 `/dingo pending`（`list / set / clear / update / migrate`），`markedAt` 由宿主盖章，
+  上限 50 由宿主执行；
+- 客户端 `src/client/pending.ts` 保持旧导出（现为 `Promise`），localStorage 退化为首屏缓存 +
+  一次性迁移源：宿主 `migrated=false` 时用本地缓存调一次 `migrate`，之后只读宿主；
+- 写失败返回 `'error'`，不静默写本地；面板/头部按钮提示「同步失败，稍后再试」。
 
 ---
 
@@ -209,7 +222,7 @@ Dingo 现在卡片上的状态全部是**机器推出来的**：
 
 key：`dsh-dingo.pending.v1`。
 
-**为什么放客户端：**
+**2.7 为什么当时放客户端（2.8 已推翻这条路径）：**
 
 - Rail 本来就是客户端渲染，卡片数据来自 `/dingo.feedback` 快照；
 - 壳、浏览器、手机浮层同源（3080），共享同一份 localStorage；
@@ -217,6 +230,7 @@ key：`dsh-dingo.pending.v1`。
 - 草稿检测已经在读宿主写进 localStorage 的 `dsh.conversation.*`，路径一致。
 
 **边界**：换浏览器、换机器不同步。v1 接受；真要跨设备，再考虑宿主侧落盘。
+（2.8 已按后半句落地：state 搬到宿主，跨浏览器/跨客户端共享；跨机器仍不支持。）
 
 ### 5.2 标题与工作区
 

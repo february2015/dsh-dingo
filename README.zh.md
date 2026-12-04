@@ -1,7 +1,23 @@
-# dsh-dingo 2.7
+# dsh-dingo 2.8
 
 [English](README.md) | **中文**
 
+> **2.8.0（2026-12-04）待处理标记搬到宿主：Chrome、Lite、手机浮层共享同一份**
+>
+> - 待处理表不再跟着浏览器 profile 走：宿主持有权威副本
+>   （`~/.dsh/dsh-dingo/pending.json`，临时文件 + rename 原子写，上限 50，坏文件备份成
+>   `pending.json.corrupt-<ts>`），客户端统一走新端点 `/dingo pending`
+>   （`list / set / clear / update / migrate`）。
+> - 于是标记跟着**你**走，而不是跟着浏览器：Chrome、DSH-Lite 的 WKWebView（它有自己的
+>   localStorage）、手机浮层读写同一份状态，随折叠条每秒 poll 同步。
+> - 升级后首次运行是一次性迁移：宿主为空且 `migrated=false` 时，客户端把旧的
+>   `localStorage['dsh-dingo.pending.v1']` 上交一次；之后 localStorage 只作首屏缓存，
+>   不会再覆盖宿主状态。
+> - 写操作宿主优先：宿主不可达时**不**落本地，界面提示「同步失败，稍后再试」——
+>   不会再出现"看起来标上了、其实没写进去"。
+> - `markedAt` 由宿主盖章，排序与 50 条上限在所有客户端一致。
+> - 测试 130 → **156**（待处理 core/store/client、`/dingo.pending` RPC 与校验）。
+>
 > **2.7.0（2026-12-04）待处理：显式标记，排在草稿之后**
 >
 > - 新增「待处理」状态：会话头部书签按钮、卡片悬停书签、卡片右键菜单三处都能标记/取消；
@@ -166,7 +182,8 @@
 
 - 面板里单独一段「待处理 · N」，位置在草稿卡之后、等待/执行分组之前；没有标记时整段不出现。
 - 打开会话**不会**自动移出——"看一眼"不等于"做完了"；只有完成、取消、归档或删除才结束。
-- 标记存在 `localStorage['dsh-dingo.pending.v1']`，同一浏览器多标签页同步，最多 50 条。
+- 标记存在宿主（`/dingo pending`，`~/.dsh/dsh-dingo/pending.json`），Chrome / Lite / 手机浮层
+  共享同一份，最多 50 条；localStorage 只作首屏缓存。
 - 已标记的会话如果本来就有草稿，或升到待阅读/疑问/异常，会先按那些更高档位显示（书签保留），
   处理完自动回到待处理段。
 

@@ -1,8 +1,8 @@
 /**
  * dsh-dingo 2.7 — 对话头部「待处理」书签按钮（client header actions 槽位）。
  *
- * 点一下标记/取消当前会话；标记只写 localStorage（`dsh-dingo.pending.v1`），
- * 面板和折叠条通过 `subscribePendingStore` 同步，不需要 host 参与。
+ * 点一下标记/取消当前会话；2.8 起写 host（`/dingo pending`），Chrome、Lite、
+ * 手机浮层共享同一份状态；面板和折叠条通过 `subscribePendingStore` 同步。
  *
  * @module dsh-dingo/client/PendingButton
  */
@@ -53,14 +53,19 @@ export function PendingButton({ sessionId }: PendingButtonProps): JSX.Element | 
     }, 3000)
   }
 
-  const toggle = (): void => {
+  const toggle = async (): Promise<void> => {
     if (hasPendingMark(sessionId)) {
-      clearPendingMark(sessionId)
+      const cleared = await clearPendingMark(sessionId)
+      if (!cleared) {
+        showToast('同步失败，稍后再试')
+        return
+      }
       setMarked(false)
       return
     }
-    const result = setPendingMark(sessionId)
+    const result = await setPendingMark(sessionId)
     if (result === 'limit') showToast('待处理最多 50 个，先完成一个吧')
+    else if (result === 'error') showToast('同步失败，稍后再试')
     else setMarked(true)
   }
 
@@ -73,7 +78,7 @@ export function PendingButton({ sessionId }: PendingButtonProps): JSX.Element | 
         aria-label={marked ? '移出待处理' : '标记为待处理'}
         aria-pressed={marked}
         style={{ ...styles.button, ...(marked ? styles.buttonMarked : {}) }}
-        onClick={toggle}
+        onClick={() => void toggle()}
       >
         <BookmarkIcon filled={marked} />
       </button>

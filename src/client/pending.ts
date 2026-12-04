@@ -1,115 +1,65 @@
 /**
- * dsh-dingo — 「待处理」标记的本地持久化（纯浏览器侧，不新增 host 协议）。
+ * dsh-dingo 2.8 — 「待处理」标记的 client 侧门面。
  *
- * 设计见 `docs/pending-status-design.md`：
- * - 一个会话一个标记，只由用户完成/取消、归档/删除结束；
- * - localStorage 单键存全量，读-改-写，最多 {@link PENDING_LIMIT} 条；
- * - 同一标签页的多个组件实例（头部书签按钮 / 卡片面板）以及其它标签页之间，
- *   通过 `BroadcastChannel` + `storage` 事件同步。
+ * 2.8 起权威副本在 host（`src/pending-store.ts`），所有客户端（Chrome、
+ * DSH-Lite 的 WKWebView、手机浮层）共享同一份状态：
+ *
+ * - 读：模块内内存快照；首屏先用 localStorage 缓存（`dsh-dingo.pending.v1`），
+ *   随后 `hydratePendingStore()` / 每秒的 `refreshPendingStore()` 用 host 覆盖；
+ * - 写：全部走 `/dingo pending` RPC，成功才更新本地快照并通知订阅者；
+ *   host 不可达时返回 `'error'`，不静默写本地（避免"看起来标上了"的假象）；
+ * - 迁移：host 尚未迁移（`migrated=false`）时，把本地缓存全量交给 host 一次；
+ *   之后 localStorage 只作缓存，旧缓存不会再覆盖 host 的新状态。
  *
  * @module dsh-dingo/client/pending
  */
+import type { RpcCall } from './rpc.ts'
+import {
+  normalizePendingStore,
+  PENDING_INVENTORY_CAP,
+  PENDING_LIMIT,
+  prunePendingItems,
+  type PendingMark,
+  type PendingStore,
+} from '../pending-core.ts'
 
-/** localStorage 键：全量待处理标记。 */
+export { PENDING_INVENTORY_CAP, PENDING_LIMIT, normalizePendingStore, prunePendingItems }
+export type { PendingMark, PendingStore }
+
+/** localStorage 键：全量待处理标记（2.8 起仅作缓存 + 迁移源）。 */
 export const PENDING_STORE_KEY = 'dsh-dingo.pending.v1'
 
-/** 同源实例间的变更广播频道（storage 事件不投递给自己所在的文档）。 */
-export const PENDING_CHANNEL = 'dsh-dingo-pending'
+/** `setPendingMark` 的结果（`'error'` = host 不可达/返回失败，未写入）。 */
+export type PendingSetOutcome = 'ok' | 'exists' | 'limit' | 'error'
 
-/** 待处理条目上限：超了拒绝新增（不是静默丢最旧的一条）。 */
-export const PENDING_LIMIT = 50
+/** 当前内存快照（模块级，同页所有组件共享）。 */
+let marks: Record<string, PendingMark> = readCachedMarks()
+/** host 是否已完成迁移（只用于缓存写回与调试）。 */
+let migrated = false
+/** RPC 调用面（client apply 时注入）。 */
+let transport: RpcCall | undefined
+/** 进行中的首次同步（hydrate 去重）。 */
+let hydration: Promise<void> | undefined
+/** 进行中的周期性同步（refresh 去重）。 */
+let refreshing: Promise<void> | undefined
+/** 变更订阅者。 */
+const listeners = new Set<() => void>()
 
-/**
- * `/dingo.sessions` 的返回上限（host 侧 `SESSION_LIST_CAP`）。
- *
- * 清理幽灵标记前必须确认清单「没有截断」：正好等于上限时可能是被截断的，
- * 不能据此判定会话不存在。
- */
-export const PENDING_INVENTORY_CAP = 200
-
-/** 一条待处理标记。 */
-export interface PendingMark {
-  /** 标记时间（epoch ms）：区块内按它升序（最早标的最早做）。 */
-  readonly markedAt: number
-  /** 标记时的对话标题（快照再也拿不到时，灰卡上显示它）。 */
-  readonly title?: string
-  /** 标记时的工作区名（同上）。 */
-  readonly workspace?: string
-}
-
-/** 落盘结构（带版本号，方便以后迁移）。 */
-export interface PendingStore {
-  readonly v: 1
-  readonly items: Readonly<Record<string, PendingMark>>
-}
-
-/** 空表常量（每次返回新对象，避免调用方改到共享状态）。 */
-function emptyStore(): PendingStore {
-  return { v: 1, items: {} }
-}
-
-/**
- * 只保留最新的 `limit` 条（旧记录先丢）。
- * @param items - 待处理表。
- * @param limit - 上限。
- * @returns 规范化后的表。
- */
-export function prunePendingItems(
-  items: Readonly<Record<string, PendingMark>>,
-  limit = PENDING_LIMIT,
-): Record<string, PendingMark> {
-  const ids = Object.keys(items)
-  if (ids.length <= limit) {
-    const copy: Record<string, PendingMark> = {}
-    for (const id of ids) {
-      const mark = items[id]
-      if (mark !== undefined) copy[id] = mark
-    }
-    return copy
-  }
-  const keep = ids
-    .map((id) => ({ id, at: items[id]?.markedAt ?? 0 }))
-    .sort((a, b) => a.at - b.at)
-    .slice(Math.max(0, ids.length - limit))
-  const out: Record<string, PendingMark> = {}
-  for (const entry of keep) {
-    const mark = items[entry.id]
-    if (mark !== undefined) out[entry.id] = mark
-  }
-  return out
-}
-
-/**
- * 把任意落盘值规范成 {@link PendingStore}（坏数据一律当空表，绝不抛）。
- * @param raw - `JSON.parse` 后的值。
- * @returns 规范化结果。
- */
-export function normalizePendingStore(raw: unknown): PendingStore {
-  if (raw === null || typeof raw !== 'object') return emptyStore()
-  const record = raw as Record<string, unknown>
-  if (record.v !== 1 || record.items === null || typeof record.items !== 'object') return emptyStore()
-  const items: Record<string, PendingMark> = {}
-  for (const [sessionId, value] of Object.entries(record.items as Record<string, unknown>)) {
-    if (sessionId === '' || value === null || typeof value !== 'object') continue
-    const mark = value as Record<string, unknown>
-    const markedAt = mark.markedAt
-    if (typeof markedAt !== 'number' || !Number.isFinite(markedAt)) continue
-    const title = typeof mark.title === 'string' ? mark.title.trim() : ''
-    const workspace = typeof mark.workspace === 'string' ? mark.workspace.trim() : ''
-    items[sessionId] = {
-      markedAt,
-      ...(title !== '' ? { title } : {}),
-      ...(workspace !== '' ? { workspace } : {}),
-    }
-  }
-  return { v: 1, items: prunePendingItems(items) }
-}
-
-/** 读全表（无 localStorage / 坏数据 → 空表）。 */
-export function readPendingMarks(): Record<string, PendingMark> {
-  if (typeof localStorage === 'undefined') return {}
+/** 取 localStorage（无浏览器 / 隐私模式异常时返回 undefined）。 */
+function cacheStorage(): Storage | undefined {
   try {
-    const raw = localStorage.getItem(PENDING_STORE_KEY)
+    return typeof localStorage === 'undefined' ? undefined : localStorage
+  } catch {
+    return undefined
+  }
+}
+
+/** 从缓存读全表（坏数据 → 空表），不碰模块状态。 */
+function readCachedMarks(): Record<string, PendingMark> {
+  const storage = cacheStorage()
+  if (storage === undefined) return {}
+  try {
+    const raw = storage.getItem(PENDING_STORE_KEY)
     if (raw === null) return {}
     return { ...normalizePendingStore(JSON.parse(raw) as unknown).items }
   } catch {
@@ -117,68 +67,181 @@ export function readPendingMarks(): Record<string, PendingMark> {
   }
 }
 
-/** 通知本页其它实例与其它标签页（失败静默）。 */
-function broadcastChange(): void {
-  if (typeof BroadcastChannel === 'function') {
+/** 写缓存（配额/隐私模式失败时静默；host 才是权威副本）。 */
+function writeCache(items: Readonly<Record<string, PendingMark>>, migratedFlag: boolean): void {
+  const storage = cacheStorage()
+  if (storage === undefined) return
+  try {
+    storage.setItem(
+      PENDING_STORE_KEY,
+      JSON.stringify({ v: 1, items, migrated: migratedFlag } satisfies PendingStore),
+    )
+  } catch {
+    // 配额满/隐私模式：缓存丢失不影响 host 上的标记
+  }
+}
+
+/** 通知本页订阅者。 */
+function notify(): void {
+  for (const listener of [...listeners]) {
     try {
-      const channel = new BroadcastChannel(PENDING_CHANNEL)
-      channel.postMessage({ type: 'pending-changed' })
-      channel.close()
-      return
+      listener()
     } catch {
-      // 隐私模式等：继续走 storage 之外的本页 CustomEvent
+      // 单个组件异常不影响其它订阅者
     }
   }
 }
 
-/** 写全表：配额/隐私模式失败时静默（标记只活在内存里的代价可以接受）。 */
-function writePendingMarks(items: Record<string, PendingMark>): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    localStorage.setItem(PENDING_STORE_KEY, JSON.stringify({ v: 1, items } satisfies PendingStore))
-  } catch {
-    // 配额满/隐私模式：不持久化而已，调用方仍会刷新内存态
+/** 两套表内容是否一致（避免每秒刷新都触发重渲染）。 */
+function sameMarks(
+  a: Readonly<Record<string, PendingMark>>,
+  b: Readonly<Record<string, PendingMark>>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    const left = a[key]
+    const right = b[key]
+    if (right === undefined) return false
+    if (left?.markedAt !== right.markedAt || left?.title !== right.title || left?.workspace !== right.workspace) {
+      return false
+    }
   }
-  broadcastChange()
+  return true
 }
 
-/** 某会话是否已标记。 */
-export function hasPendingMark(sessionId: string): boolean {
-  return readPendingMarks()[sessionId] !== undefined
+/** 应用一份 host 快照（`{v, items, migrated}` 或带额外字段的 RPC value）。 */
+function applyHostStore(value: unknown): void {
+  if (value === null || typeof value !== 'object') return
+  const record = value as Record<string, unknown>
+  const store = normalizePendingStore({ v: 1, items: record['items'], migrated: record['migrated'] })
+  const nextMigrated = store.migrated
+  if (sameMarks(store.items, marks) && nextMigrated === migrated) return
+  marks = { ...store.items }
+  migrated = nextMigrated
+  writeCache(marks, migrated)
+  notify()
+}
+
+/** 从 RPC 响应里取 `{items, migrated}` 形状。 */
+function storeOf(value: unknown): { items: unknown; migrated: unknown } {
+  const record = (value !== null && typeof value === 'object' ? value : {}) as Record<string, unknown>
+  return { items: record['items'], migrated: record['migrated'] }
 }
 
 /**
- * 标记一个会话。
+ * 注入 `/dingo` RPC 调用面（client apply 时调用；重复调用无副作用）。
+ * @param call - `connection.rpc`。
+ */
+export function configurePendingStore(call: RpcCall): void {
+  transport = call
+}
+
+/**
+ * 首次与 host 同步；host 尚未迁移时把本地缓存一次性交上去。
+ *
+ * 幂等：同一时刻只跑一次；host 不可达时保留本地缓存，等后续 refresh 重试。
+ * @returns 完成信号（永不 reject）。
+ */
+export function hydratePendingStore(): Promise<void> {
+  if (hydration !== undefined) return hydration
+  hydration = syncWithHost()
+    .catch(() => {})
+    .finally(() => {
+      hydration = undefined
+    })
+  return hydration
+}
+
+/**
+ * 周期性与 host 同步（Rail 每秒 poll 调一次；in-flight 去重）。
+ * @returns 完成信号（永不 reject）。
+ */
+export function refreshPendingStore(): Promise<void> {
+  if (refreshing !== undefined) return refreshing
+  refreshing = syncWithHost()
+    .catch(() => {})
+    .finally(() => {
+      refreshing = undefined
+    })
+  return refreshing
+}
+
+/** 拉 host 全量；未迁移时走 migrate（本地缓存 = 迁移源）。 */
+async function syncWithHost(): Promise<void> {
+  const call = transport
+  if (call === undefined) return
+  const response = await call.call('/dingo', 'pending', { action: 'list' })
+  if (!response.ok || response.value === undefined) return
+  const { migrated: hostMigrated } = storeOf(response.value)
+  if (hostMigrated === true) {
+    applyHostStore(response.value)
+    return
+  }
+  // host 还没迁移：把本地缓存交给它（host 只在空表且未迁移时接受）。
+  const local = readCachedMarks()
+  const migration = await call.call('/dingo', 'pending', { action: 'migrate', items: local })
+  if (!migration.ok || migration.value === undefined) return
+  applyHostStore(migration.value)
+}
+
+/** 某会话是否已标记（读内存快照）。 */
+export function hasPendingMark(sessionId: string): boolean {
+  return marks[sessionId] !== undefined
+}
+
+/** 读全表快照（浅拷贝；同步，供首屏渲染）。 */
+export function readPendingMarks(): Record<string, PendingMark> {
+  return { ...marks }
+}
+
+/**
+ * 标记一个会话（host 写成功后更新本地快照并通知）。
  *
  * @param sessionId - 会话 id。
  * @param meta - 可选的标题/工作区快照（头部按钮拿不到标题时省略）。
- * @returns `'ok'`；已标记或达到上限时返回 `'exists'` / `'limit'`（不改动存储）。
+ * @returns `'ok'` / `'exists'` / `'limit'`；host 不可达或写入失败时 `'error'`。
  */
-export function setPendingMark(
+export async function setPendingMark(
   sessionId: string,
   meta?: { title?: string; workspace?: string },
-): 'ok' | 'exists' | 'limit' {
+): Promise<PendingSetOutcome> {
   if (sessionId === '') return 'exists'
-  const items = readPendingMarks()
-  if (items[sessionId] !== undefined) return 'exists'
-  if (Object.keys(items).length >= PENDING_LIMIT) return 'limit'
-  const title = meta?.title?.trim()
-  const workspace = meta?.workspace?.trim()
-  items[sessionId] = {
-    markedAt: Date.now(),
-    ...(title !== undefined && title !== '' ? { title } : {}),
-    ...(workspace !== undefined && workspace !== '' ? { workspace } : {}),
+  const call = transport
+  if (call === undefined) return 'error'
+  try {
+    const response = await call.call('/dingo', 'pending', {
+      action: 'set',
+      sessionId,
+      ...(meta?.title !== undefined ? { title: meta.title } : {}),
+      ...(meta?.workspace !== undefined ? { workspace: meta.workspace } : {}),
+    })
+    if (!response.ok || response.value === undefined) return 'error'
+    applyHostStore(response.value)
+    const result = (response.value as { result?: unknown }).result
+    return result === 'ok' || result === 'exists' || result === 'limit' ? result : 'error'
+  } catch {
+    return 'error'
   }
-  writePendingMarks(items)
-  return 'ok'
 }
 
-/** 移出待处理（不存在时什么都不写）。 */
-export function clearPendingMark(sessionId: string): void {
-  const items = readPendingMarks()
-  if (items[sessionId] === undefined) return
-  delete items[sessionId]
-  writePendingMarks(items)
+/**
+ * 移出待处理（host 写成功后更新本地快照并通知）。
+ * @param sessionId - 会话 id。
+ * @returns 是否真的移除了（本来就没标记 / host 失败 → false）。
+ */
+export async function clearPendingMark(sessionId: string): Promise<boolean> {
+  const call = transport
+  if (call === undefined) return false
+  try {
+    const response = await call.call('/dingo', 'pending', { action: 'clear', sessionId })
+    if (!response.ok || response.value === undefined) return false
+    applyHostStore(response.value)
+    return (response.value as { cleared?: unknown }).cleared === true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -187,53 +250,35 @@ export function clearPendingMark(sessionId: string): void {
  * @param meta - 新快照。
  * @returns 是否发生了写入。
  */
-export function updatePendingMeta(
+export async function updatePendingMeta(
   sessionId: string,
   meta: { title?: string; workspace?: string },
-): boolean {
-  const items = readPendingMarks()
-  const mark = items[sessionId]
-  if (mark === undefined) return false
-  const title = meta.title?.trim()
-  const workspace = meta.workspace?.trim()
-  const nextTitle = title !== undefined && title !== '' ? title : mark.title
-  const nextWorkspace = workspace !== undefined && workspace !== '' ? workspace : mark.workspace
-  if (nextTitle === mark.title && nextWorkspace === mark.workspace) return false
-  items[sessionId] = {
-    markedAt: mark.markedAt,
-    ...(nextTitle !== undefined && nextTitle !== '' ? { title: nextTitle } : {}),
-    ...(nextWorkspace !== undefined && nextWorkspace !== '' ? { workspace: nextWorkspace } : {}),
+): Promise<boolean> {
+  const call = transport
+  if (call === undefined) return false
+  try {
+    const response = await call.call('/dingo', 'pending', {
+      action: 'update',
+      sessionId,
+      ...(meta.title !== undefined ? { title: meta.title } : {}),
+      ...(meta.workspace !== undefined ? { workspace: meta.workspace } : {}),
+    })
+    if (!response.ok || response.value === undefined) return false
+    applyHostStore(response.value)
+    return (response.value as { changed?: unknown }).changed === true
+  } catch {
+    return false
   }
-  writePendingMarks(items)
-  return true
 }
 
 /**
- * 监听待处理表的变更（同页其它实例 + 其它标签页）。
- * @param listener - 变更回调（调用方自行重读 localStorage）。
+ * 监听待处理表的变更（同页所有实例；跨客户端同步由每秒 refresh 驱动）。
+ * @param listener - 变更回调（调用方自行 `readPendingMarks()`）。
  * @returns 取消订阅函数。
  */
 export function subscribePendingStore(listener: () => void): () => void {
-  if (typeof window === 'undefined') return () => {}
-  const onStorage = (event: StorageEvent): void => {
-    if (event.key === null || event.key === PENDING_STORE_KEY) listener()
-  }
-  window.addEventListener('storage', onStorage)
-  let channel: BroadcastChannel | undefined
-  if (typeof BroadcastChannel === 'function') {
-    try {
-      channel = new BroadcastChannel(PENDING_CHANNEL)
-      channel.onmessage = () => listener()
-    } catch {
-      channel = undefined
-    }
-  }
+  listeners.add(listener)
   return () => {
-    window.removeEventListener('storage', onStorage)
-    try {
-      channel?.close()
-    } catch {
-      // 已关闭
-    }
+    listeners.delete(listener)
   }
 }

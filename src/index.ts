@@ -25,6 +25,7 @@ import {
   type FeedbackInstallOptions,
 } from './feedback.ts';
 import { installDingoRpc } from './rpc.ts';
+import { defaultPendingStorePath, PendingHostStore } from './pending-store.ts';
 import { registerDingoCommand } from './command.ts';
 import { autoNameSession } from './auto-name.ts';
 import { installRenameTool } from './rename-tool.ts';
@@ -73,7 +74,7 @@ export const Config = z.object({
 });
 
 /** 挂载插件：反馈引擎、当前对话提醒订阅、/dingo RPC、斜杠命令。 */
-export function apply(ctx: Context, config: unknown): void {
+export async function apply(ctx: Context, config: unknown): Promise<void> {
   const cfg = config as {
     enabled: boolean;
     appearance: 'auto' | 'light' | 'dark';
@@ -91,6 +92,17 @@ export function apply(ctx: Context, config: unknown): void {
   };
   const logger = ctx.logger(name);
   const enabled = { value: cfg.enabled };
+  /**
+   * 2.8 待处理书签的 host 持久化（所有客户端共享）。
+   *
+   * 读文件是异步的；apply 等它完成后再挂 `/dingo`，避免客户端第一轮
+   * `pending list` 拿到未加载完成的空表。坏文件在 store 内部备份并降级为空表，
+   * whenReady 不会 reject。
+   */
+  const pendingStore = new PendingHostStore({
+    filePath: defaultPendingStorePath(),
+    logger: (message) => logger.info(message),
+  });
 
   // ── 极简播报音频端口：不发声（提醒只播提示音，由 client 播放） ─────
   // state 恒非 listening（无"正在说话"概念）→ 插播流程正常驱动；
@@ -225,6 +237,7 @@ export function apply(ctx: Context, config: unknown): void {
   // 不显示卡片）；这里只把"当前查看的会话"上报给引擎（own 判定用）。
   // `/dingo` RPC 通道：本版 DSH 的 `connection.rpc.handle` 不可用（见 rpc-route.ts 头注），
   // 改用插件自注册的 webServer 前缀路由，客户端 `connection.rpc.call` 不用改。
+  await pendingStore.whenReady();
   installDingoRpc(ctx, {
     feedback,
     appearance: () => cfg.appearance,
@@ -235,6 +248,7 @@ export function apply(ctx: Context, config: unknown): void {
       webVisible = visible;
     },
     listSessions: () => listSessionsForClient(),
+    pending: pendingStore,
     debugInventory: async () => {
       const controller = (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessionController') as
         | { list?(request: unknown, signal?: unknown): Promise<{ items?: readonly Record<string, unknown>[] }> }

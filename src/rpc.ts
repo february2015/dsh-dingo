@@ -8,6 +8,7 @@
  * | set-visibility | 客户端上报"DSH Web UI 前台可见性"（决定是否发系统通知） |
  * | appearance | 插件外观偏好（auto/light/dark；客户端据此决定是否跟随宿主主题） |
  * | auto-name | 对话自动命名（header 按钮 / agent 指令共用） |
+ * | pending | 待处理书签（2.8 起 host 持久化，所有客户端共享） |
  *
  * 跳转说明：卡片点击跳转改由 client 侧 `sessions.open` 直接完成（与侧边栏
  * 点击同一入口），host 端不再需要 /dingo.switch 解析工作区（已移除）。
@@ -17,6 +18,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { FeedbackEngine, FeedbackSnapshot } from './feedback.ts';
 import { autoNameSession } from './auto-name.ts';
+import type { PendingMark, PendingStore } from './pending-core.ts';
+import type { PendingHostStore } from './pending-store.ts';
 import { registerRpcChannel, type RpcEndpointHandler } from './rpc-route.ts';
 import type { DingoSessionSummary } from './types.ts';
 
@@ -55,6 +58,13 @@ export interface DingoRpcDeps {
    * 转成紧凑清单发过来——否则"只有草稿、没有活跃事件"的会话在手机上补不出来。
    */
   readonly listSessions?: () => Promise<readonly DingoSessionSummary[]>;
+  /**
+   * 待处理书签的 host 持久化表（2.8+）。
+   *
+   * 缺席（旧宿主/未初始化）时 `/dingo pending` 返回错误，客户端显示「同步失败」，
+   * 不会退化回 localStorage（那正是要修的跨壳不共享问题）。
+   */
+  readonly pending?: PendingHostStore;
 }
 
 /**
@@ -116,6 +126,14 @@ export function installDingoRpc(ctx: Context, deps: DingoRpcDeps): void {
           }
           return { ok: true, value: { title: result.title } };
         }
+        case 'pending': {
+          if (deps.pending === undefined) {
+            return { ok: false, error: { code: 'internal', message: 'pending store 未启用', details: {} } };
+          }
+          // 必须 await：handler 内的校验会抛 RpcError，直接 return Promise 会绕过
+          // 下面这个 catch，变成 500 而不是信封里的可读错误。
+          return await handlePendingEndpoint(deps.pending, payload);
+        }
         default:
           return {
             ok: false,
@@ -128,6 +146,99 @@ export function installDingoRpc(ctx: Context, deps: DingoRpcDeps): void {
     }
   };
   registerRpcChannel(ctx, '/dingo', handler, 'dsh-dingo: /dingo channel');
+}
+
+/* ──────────────────────────────────────────────────────────────────────
+ * /dingo.pending（2.8 待处理书签：host 持久化，所有客户端共享）
+ * ────────────────────────────────────────────────────────────────────── */
+
+/** `/dingo.pending` 支持的动作。 */
+export type PendingRpcAction = 'list' | 'set' | 'clear' | 'update' | 'migrate';
+
+/** `/dingo.pending` 请求。 */
+export interface PendingRpcRequest {
+  readonly action: PendingRpcAction;
+  readonly sessionId?: string;
+  readonly title?: string;
+  readonly workspace?: string;
+  /** 2.7 客户端 localStorage 全量（仅 `migrate` 使用）。 */
+  readonly items?: Readonly<Record<string, unknown>>;
+}
+
+/** 快照 → 线上形状（含版本号，方便以后扩展）。 */
+function pendingSnapshot(store: PendingStore): {
+  readonly v: 1;
+  readonly items: Record<string, PendingMark>;
+  readonly migrated: boolean;
+} {
+  return { v: 1, items: { ...store.items }, migrated: store.migrated };
+}
+
+/** 处理 `/dingo.pending`（所有分支都在 host 存储上完成写后才返回新快照）。 */
+async function handlePendingEndpoint(store: PendingHostStore, payload: unknown): Promise<
+  | { ok: true; value: unknown }
+  | { ok: false; error: { code: string; message: string; details: Record<string, unknown> } }
+> {
+  const request = validatePendingPayload(payload);
+  await store.whenReady();
+  switch (request.action) {
+    case 'list':
+      return { ok: true, value: pendingSnapshot(store.snapshot()) };
+    case 'set': {
+      const outcome = await store.set(request.sessionId!, { title: request.title, workspace: request.workspace });
+      return { ok: true, value: { result: outcome.result, ...pendingSnapshot(outcome.store) } };
+    }
+    case 'clear': {
+      const outcome = await store.clear(request.sessionId!);
+      return { ok: true, value: { cleared: outcome.cleared, ...pendingSnapshot(outcome.store) } };
+    }
+    case 'update': {
+      const outcome = await store.updateMeta(request.sessionId!, { title: request.title, workspace: request.workspace });
+      return { ok: true, value: { changed: outcome.changed, ...pendingSnapshot(outcome.store) } };
+    }
+    case 'migrate': {
+      const outcome = await store.migrate(request.items ?? {});
+      return { ok: true, value: { accepted: outcome.accepted, ...pendingSnapshot(outcome.store) } };
+    }
+  }
+}
+
+/** 校验 `/dingo.pending` 请求形状（未知动作/坏字段 → RpcError）。 */
+function validatePendingPayload(payload: unknown): PendingRpcRequest {
+  if (typeof payload !== 'object' || payload === null) {
+    throw new RpcError('bad-request', 'pending 请求必须是对象');
+  }
+  const record = payload as Record<string, unknown>;
+  const action = record['action'];
+  const known = new Set<PendingRpcAction>(['list', 'set', 'clear', 'update', 'migrate']);
+  if (typeof action !== 'string' || !known.has(action as PendingRpcAction)) {
+    throw new RpcError('bad-request', `action 非法：${String(action)}（支持 list/set/clear/update/migrate）`);
+  }
+  const needsSession = action === 'set' || action === 'clear' || action === 'update';
+  const sessionId = record['sessionId'];
+  if (needsSession && (typeof sessionId !== 'string' || sessionId === '')) {
+    throw new RpcError('bad-request', `${action} 需要非空 sessionId`);
+  }
+  if (sessionId !== undefined && typeof sessionId !== 'string') {
+    throw new RpcError('bad-request', 'sessionId 必须是字符串');
+  }
+  for (const field of ['title', 'workspace'] as const) {
+    const value = record[field];
+    if (value !== undefined && typeof value !== 'string') {
+      throw new RpcError('bad-request', `${field} 必须是字符串`);
+    }
+  }
+  const items = record['items'];
+  if (items !== undefined && (items === null || typeof items !== 'object' || Array.isArray(items))) {
+    throw new RpcError('bad-request', 'items 必须是对象');
+  }
+  return {
+    action: action as PendingRpcAction,
+    ...(typeof sessionId === 'string' ? { sessionId } : {}),
+    ...(typeof record['title'] === 'string' ? { title: record['title'] } : {}),
+    ...(typeof record['workspace'] === 'string' ? { workspace: record['workspace'] } : {}),
+    ...(items !== undefined ? { items: items as Record<string, unknown> } : {}),
+  };
 }
 
 /* ──────────────────────────────────────────────────────────────────────

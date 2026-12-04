@@ -25,6 +25,7 @@ import {
   PENDING_LIMIT,
   clearPendingMark,
   readPendingMarks,
+  refreshPendingStore,
   setPendingMark,
   subscribePendingStore,
   updatePendingMeta,
@@ -988,6 +989,9 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
           })
           .catch(() => {})
       }
+      // 2.8 待处理书签：每秒与 host 对一次账（in-flight 去重），
+      // 在 Chrome / Lite / 手机浮层之间保持 1s 级同步。
+      void refreshPendingStore()
       try {
         const result = await rpc.call('/dingo', 'feedback', { action: 'announcements' })
         if (stopped) return
@@ -1099,13 +1103,10 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
   // 归档会话的待处理标记直接清掉：归档的语义就是"不想再被它提醒"。
   useEffect(() => {
     if (archivedSet.size === 0) return
-    let changed = false
-    for (const sessionId of Object.keys(pendingMarks)) {
-      if (!archivedSet.has(sessionId)) continue
-      clearPendingMark(sessionId)
-      changed = true
-    }
-    if (changed) setPendingMarks(readPendingMarks())
+    const targets = Object.keys(pendingMarks).filter((sessionId) => archivedSet.has(sessionId))
+    if (targets.length === 0) return
+    // host 写成功后由 subscribePendingStore 通知，pendingMarks 更新后本效果自然收敛。
+    void Promise.all(targets.map((sessionId) => clearPendingMark(sessionId))).catch(() => {})
   }, [archivedSet, pendingMarks])
 
   /**
@@ -1223,19 +1224,24 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
 
   // 待处理标题/工作区回填：头部按钮标记时拿不到标题，面板拿到快照后补上；
   // 会话彻底消失后，灰卡就靠这份存储值显示"它以前叫什么"。
+  const pendingMetaInFlight = useRef(new Set<string>())
   useEffect(() => {
     if (Object.keys(pendingMarks).length === 0) return
-    let changed = false
+    const tasks: Promise<boolean>[] = []
     for (const [sessionId, mark] of Object.entries(pendingMarks)) {
       if (mark.title !== undefined && mark.workspace !== undefined) continue
+      if (pendingMetaInFlight.current.has(sessionId)) continue
       const info = viewSessionInfo[sessionId]
       if (info === undefined) continue
-      if (updatePendingMeta(sessionId, {
+      pendingMetaInFlight.current.add(sessionId)
+      tasks.push(updatePendingMeta(sessionId, {
         title: info.displayTitle,
         workspace: info.cwd ? basename(info.cwd) : undefined,
-      })) changed = true
+      }).finally(() => {
+        pendingMetaInFlight.current.delete(sessionId)
+      }))
     }
-    if (changed) setPendingMarks(readPendingMarks())
+    if (tasks.length > 0) void Promise.all(tasks).catch(() => {})
   // viewSessionInfo 每轮都是新对象，依赖它的两个数据源即可。
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingMarks, hostSessions, sessionTitles])
@@ -1257,7 +1263,7 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
       ...allSessionIds.map(String),
     ])
     const keepCurrent = currentSessionId === undefined ? undefined : String(currentSessionId)
-    let changed = false
+    const confirmed: string[] = []
     for (const sessionId of Object.keys(pendingMarks)) {
       if (sessionId === keepCurrent || live.has(sessionId)) {
         pendingStaleStrikes.current.delete(sessionId)
@@ -1269,34 +1275,42 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
         continue
       }
       pendingStaleStrikes.current.delete(sessionId)
-      clearPendingMark(sessionId)
-      changed = true
+      confirmed.push(sessionId)
     }
-    if (changed) setPendingMarks(readPendingMarks())
+    if (confirmed.length > 0) {
+      void Promise.all(confirmed.map((sessionId) => clearPendingMark(sessionId))).catch(() => {})
+    }
   }, [inventoryVersion, hostSessions, allSessionIds, currentSessionId, pendingMarks])
+
+  /** 面板内 3 秒提示（待处理上限 / 同步失败）。 */
+  const showPendingNotice = (message: string): void => {
+    setNotice(message)
+    if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current)
+    noticeTimer.current = setTimeout(() => {
+      noticeTimer.current = undefined
+      setNotice(null)
+    }, 3000)
+  }
 
   /** 标记/取消标记：把当前快照的标题、工作区一起存下，灰卡时还能认出来。 */
   const handleTogglePending = (card: SessionCardView, mark: boolean): void => {
-    if (mark) {
-      const info = viewSessionInfo[card.sessionId]
-      const result = setPendingMark(card.sessionId, {
-        title: info?.displayTitle ?? card.sessionTitle,
-        workspace: info?.cwd ? basename(info.cwd) : card.workspaceTitle,
-      })
-      if (result === 'limit') {
-        setNotice(`待处理最多 ${PENDING_LIMIT} 个，先完成一个吧`)
-        if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current)
-        noticeTimer.current = setTimeout(() => {
-          noticeTimer.current = undefined
-          setNotice(null)
-        }, 3000)
-      } else if (result === 'ok') {
-        setNotice(null)
+    void (async () => {
+      if (mark) {
+        const info = viewSessionInfo[card.sessionId]
+        const result = await setPendingMark(card.sessionId, {
+          title: info?.displayTitle ?? card.sessionTitle,
+          workspace: info?.cwd ? basename(info.cwd) : card.workspaceTitle,
+        })
+        if (result === 'limit') showPendingNotice(`待处理最多 ${PENDING_LIMIT} 个，先完成一个吧`)
+        else if (result === 'error') showPendingNotice('同步待处理失败，稍后再试')
+        else setNotice(null)
+        return
       }
-    } else {
-      clearPendingMark(card.sessionId)
-    }
-    setPendingMarks(readPendingMarks())
+      const cleared = await clearPendingMark(card.sessionId)
+      if (!cleared && pendingMarks[card.sessionId] !== undefined) {
+        showPendingNotice('同步待处理失败，稍后再试')
+      }
+    })().catch(() => {})
   }
 
   // 防御性去重：避免同一个会话因 host 卡片 + 客户端补卡出现两张。

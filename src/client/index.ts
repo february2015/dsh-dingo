@@ -24,6 +24,7 @@ import { WorkspaceLabel, type WorkspaceLabelProps } from './WorkspaceLabel.tsx'
 import { PendingButton, type PendingButtonProps } from './PendingButton.tsx'
 import { installDeepLink } from './deep-link.ts'
 import { configureTheme, loadAppearance } from './theme.ts'
+import { configurePendingStore, hydratePendingStore } from './pending.ts'
 
 /** 客户端插件名（web server 按此 id 注册/卸载）。 */
 export const name = 'dsh-dingo-client'
@@ -41,6 +42,10 @@ export const LOCALE_NS = 'dingo'
 export function apply(ctx: ClientContext): void {
   const connection = ctx.get('connection') as unknown as ConnectionHandle
   const rpc = connection.rpc
+  // 2.8 待处理书签：host 是权威副本。先注入 RPC，再把本地缓存与 host 对一次账
+  // （host 未迁移时这里会触发一次性迁移）；Rail 的每秒 poll 会继续 refresh。
+  configurePendingStore(rpc)
+  void hydratePendingStore()
   /**
    * 软取客户端服务。
    *
