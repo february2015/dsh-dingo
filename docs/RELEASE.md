@@ -15,6 +15,10 @@
 > ΔE 25/22；折叠侧栏时的面板 `createPortal` 到 `body` 改 fixed 夹边定位，不再被裁切/被对话盖住；
 > README 新增 Palette / 色谱章节，WCAG 测试覆盖全部 9 个语义色）。
 > 2.8.2 已于 2026-12-04 22:21（UTC+8）上架 registry.npmjs.org latest。
+> 2026-12-05 发布 **2.8.3**（自动命名按钮改为把标准 Prompt 发进当前会话：`sessionController.prompt`
+> 投一条 `RENAME_PROMPT`，由主 agent 用当前上下文调 `rename_current_session` 写回；回退链保留宿主内
+> `deriveMessages()` 原样前缀追加一问 / `sessionTitle.refresh` / 旧 5 条消息 + `deepseek-v4-flash`）。
+> 2.8.3 已于 2026-12-05 16:40（UTC+8）上架 registry.npmjs.org latest。
 > 注意：默认 registry 是 npmmirror（`~/.npmrc`），token 只配在 `//registry.npmjs.org/` 下，
 > 故 `whoami` / `publish` 都必须显式加 `--registry=https://registry.npmjs.org/`。
 > 本文档记录完整发布流程与踩坑，方便后续发版直接照做。
