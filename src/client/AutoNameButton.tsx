@@ -49,9 +49,10 @@ export function AutoNameButton({ rpc, sessionId }: AutoNameButtonProps): JSX.Ele
     setBusy(true)
     try {
       const result = await rpc.call('/dingo', 'auto-name', { sessionId })
-      if (result.ok && result.value && typeof result.value === 'object' && 'title' in result.value) {
-        const title = (result.value as { title?: string }).title
-        if (title) showToast(`已重命名为：${title}`)
+      if (result.ok && result.value && typeof result.value === 'object') {
+        const value = result.value as { title?: string; pending?: boolean }
+        if (value.pending) showToast('已把命名请求发到当前会话')
+        else if (value.title) showToast(`已重命名为：${value.title}`)
         else showToast('自动命名失败：未生成有效标题')
       } else {
         const message = (result.error as { message?: string } | undefined)?.message ?? '自动命名失败'

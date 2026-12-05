@@ -4,7 +4,8 @@
  * 这个工具让主 LLM 在当前对话上下文中直接生成标题（吃到缓存），
  * 然后调用本工具把标题写回会话（0.2 的 sessionController / 旧 apiProxy 由
  * `./session-api.ts` 适配）。
- * 按钮入口仍走独立的 `/dingo.auto-name`（DeepSeek V4 Flash）。
+ * 按钮入口走独立的 `/dingo.auto-name`：同样把完整对话交给会话主模型、直接问标题，
+ * 失败再回退宿主 `sessionTitle` 管线或本地 LLM。
  *
  * @module dsh-dingo/rename-tool
  */

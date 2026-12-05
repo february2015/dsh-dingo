@@ -124,7 +124,7 @@ export function installDingoRpc(ctx: Context, deps: DingoRpcDeps): void {
           if (!result.ok) {
             return { ok: false, error: { code: 'internal', message: result.error ?? 'auto-name failed', details: {} } };
           }
-          return { ok: true, value: { title: result.title } };
+          return { ok: true, value: { title: result.title, pending: result.pending } };
         }
         case 'pending': {
           if (deps.pending === undefined) {

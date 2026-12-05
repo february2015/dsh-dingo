@@ -72,15 +72,22 @@
 
 ## 自动命名
 
-- **按钮（Rename）**：独立调用 DeepSeek V4 Flash 生成标题。
+- **按钮（Rename）**：把一条标准命名 Prompt 作为用户消息发进当前会话（`sessionController.prompt`），
+  由主 agent 用当前上下文、前缀缓存和 `rename_current_session` 工具直接命名并写回——等价于你在输入框里
+  自己问了「当前会话应该命名成什么名字？」，插件不再另起一次全量模型调用。
+- 回退顺序：宿主不支持 prompt → 宿主内复用会话前缀（`session.deriveMessages()` 原样，末尾追加同一问，
+  增量输入只有这一句）→ 宿主标题服务 `ctx.sessionTitle.refresh(session)`（官方 provider 只读首条人类消息）
+  → 旧宿主「最近 5 条用户消息 + DeepSeek V4 Flash」。
 - 会话读写走 `src/session-api.ts` 适配层：0.2 的 `sessionController.rename` / `events` 优先，
   旧 `apiProxy.sessions` 兜底，宿主调用统一 15s 超时。
 - **对话内自然语言**：主 LLM 在当前上下文生成标题后调用 `rename_current_session` 工具改名（吃当前对话缓存）。
-- `/dingo rename`：兜底命令，走独立 Flash 逻辑。
+- `/dingo rename`：与按钮同一套 host 逻辑（`/dingo.auto-name`）。
 - 生成规则：
-  - 只取最近 5 条用户消息；
+  - Prompt 路径：标准 Prompt 要求直接调用 `rename_current_session` 写回，标题由主 agent 生成；
+  - 宿主内回退：复用 `deriveMessages()` 原样前缀，最后一问是「当前会话应该命名成什么名字？」；
+  - 宿主回退：沿用 DSH 官方命名 prompt（会话首条人类消息为主，标题仍准确时保持不变）；
+  - 本地回退：只取最近 5 条用户消息；
   - 中文 6~20 字 / 英文 3~12 词；
-  - 标题开头要有区分度，避免“帮我/优化/请问”等雷同前缀；
   - 只输出标题本身。
 
 ## 兼容保留

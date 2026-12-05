@@ -280,15 +280,18 @@ Dingo 自己画所有状态：卡片描边、折叠条圆点、书签图标。�
 
 | 入口 | 方式 |
 |---|---|
-| `Rename` 按钮 | 独立调用 DeepSeek V4 Flash 生成标题 |
+| `Rename` 按钮 | 把标准命名 Prompt 发进当前会话，由主 agent 用当前上下文调 `rename_current_session` 写回；失败回退宿主内追加一问 → `sessionTitle` 管线 |
 | 对话内自然语言 | 主 LLM 在当前上下文生成标题后调用 `rename_current_session` 工具改名 |
-| `/dingo rename` | 兜底命令，走独立 Flash 逻辑 |
+| `/dingo rename` | 与按钮同一套 host 逻辑 |
 
 生成规则：
 
-- 只取最近 5 条用户消息；
+- Prompt 路径：标准 Prompt 要求直接调用 `rename_current_session` 写回，等价于你自己在输入框问一句；
+- 宿主内回退：原样复用 `session.deriveMessages()` 前缀（`requestHeader()` 取 provider/model/tools），
+  末尾追加「当前会话应该命名成什么名字？」，增量输入只有这一句；
+- 宿主回退：沿用官方命名 prompt（会话首条人类消息为主，标题仍准确时保持不变）；
+- 本地回退：最近 5 条用户消息 + `deepseek-v4-flash`；
 - 中文 6~20 字 / 英文 3~12 词；
-- 标题要有区分度，避免“帮我/优化/请问”等雷同前缀；
 - 只输出标题本身。
 
 ---
@@ -304,7 +307,7 @@ Dingo 自己画所有状态：卡片描边、折叠条圆点、书签图标。�
 |---|---|---|
 | `jobs` | 后台任务结束触发提醒 | 跳过 jobs 事件源 |
 | `userQuestions` | “需要你回答”状态 | 跳过 questions 事件源 |
-| `llm` | 自动命名（一次独立模型调用） | `Rename` 与 `/dingo rename` 提示命名不可用 |
+| `llm` | 自动命名的宿主内回退（复用会话前缀追加一问） | 有 prompt / 宿主标题服务时命名照常；都不可用时回退本地或报错 |
 | `commands` | `/dingo on\|off\|status\|dnd\|rename` | 不注册斜杠命令 |
 | `webServer` | 手机浮层用的 `/dingo.sessions` | 不挂 RPC 路由；卡片、声音、命令照常 |
 | `taskswarm` | 会话的蜂群/等待状态 | 卡片回退到宿主状态 |

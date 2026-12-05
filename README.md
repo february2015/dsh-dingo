@@ -277,9 +277,17 @@ An explicit bookmark for "not started yet, but do not forget" — one tier below
 
 | Entry | Method |
 |---|---|
-| `Rename` button | independent DeepSeek V4 Flash call |
+| `Rename` button | sends a standard naming prompt into the current session; the main agent names it with its own context and calls `rename_current_session`; falls back to an in-host appended question, then the host `sessionTitle` pipeline |
 | Natural language in chat | main LLM generates title, then calls `rename_current_session` tool |
-| `/dingo rename` | fallback command using the independent Flash path |
+| `/dingo rename` | the same host logic as the button |
+
+Preferred path: a standard naming prompt is delivered into the session as a user message
+(`sessionController.prompt`), so the main agent names it with its existing context, prefix cache and the
+`rename_current_session` tool — the same as typing "what should this session be named?" yourself. If the
+host cannot accept prompts, the plugin reuses `session.deriveMessages()` unchanged and appends the same
+question (only that sentence is new input); then the host title service reuses DSH's official naming
+prompt (driven by the session's first human message); older hosts fall back to the last 5 user messages
+plus `deepseek-v4-flash`. Limits stay 6–20 Chinese chars / 3–12 English words, title only.
 
 ## Optional integrations
 
@@ -293,7 +301,7 @@ Beyond the two services it declares in `inject` (`connection`, `tools`), everyth
 |---|---|---|
 | `jobs` | a finished background job triggers a cue | the jobs event source is skipped |
 | `userQuestions` | the "needs your answer" state | the questions event source is skipped |
-| `llm` | auto-naming, through a separate model call | `Rename` and `/dingo rename` report that naming is unavailable |
+| `llm` | the in-host auto-naming fallback (reuses the session prefix, appends one question) | the prompt path and host title service still name sessions; otherwise the local fallback or an error |
 | `commands` | `/dingo on\|off\|status\|dnd\|rename` | the slash commands are not registered |
 | `webServer` | `/dingo.sessions` for the phone pill | the RPC routes are not mounted; cards, sounds and commands still work |
 | `taskswarm` | swarm / waiting state of a session | cards fall back to host states |

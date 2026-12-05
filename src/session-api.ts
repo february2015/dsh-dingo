@@ -37,6 +37,15 @@ export interface HistoryResult {
 /** 0.2+ `sessionController` 的最小形状。 */
 interface ModernSessionsLike {
   rename?(request: { sessionId: string; title: string }): Promise<{ title?: string }>
+  prompt?(
+    request: {
+      requestId: string
+      sessionId: string
+      mode: 'queue' | 'steer'
+      content: readonly { type: 'text'; text: string }[]
+    },
+    signal?: AbortSignal,
+  ): Promise<unknown>
   events?(
     request: { address: { kind: 'session'; sessionId: string }; maxMessages?: number },
     signal?: AbortSignal,
@@ -105,6 +114,38 @@ export async function renameSessionTitle(ctx: Context, sessionId: string, title:
   return { ok: false, error: '重命名不可用：宿主既没有 sessionController.rename，也没有 apiProxy.sessions' }
 }
 
+/**
+ * 把一段文本作为用户消息发进会话（0.2 的 `sessionController.prompt`）。
+ *
+ * 和用户在输入框里发消息同一条链路：主 agent 用它现有的上下文、前缀缓存和工具
+ * 处理这段文本，因此不会另起一次全量 LLM 请求。旧宿主没有该入口时返回失败，
+ * 调用方回退到宿主内生成。
+ * @param ctx - 宿主上下文。
+ * @param sessionId - 目标会话 id。
+ * @param text - 要发送的文本。
+ * @returns 是否已进入会话 inbox。
+ */
+export async function promptSession(ctx: Context, sessionId: string, text: string): Promise<{ ok: boolean; error?: string }> {
+  const modern = modernSessions(ctx)
+  if (typeof modern?.prompt !== 'function') {
+    return { ok: false, error: '宿主不支持向会话发送消息' }
+  }
+  try {
+    await modern.prompt(
+      {
+        requestId: makeRpcId(),
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text }],
+      },
+      callSignal(),
+    )
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: messageOf(error) }
+  }
+}
+
 /** 读会话最近事件（默认最近 50 条消息）：0.2 的 `events` 优先，旧 `history` 兜底。 */
 export async function readRecentHistory(ctx: Context, sessionId: string, maxMessages = 50): Promise<HistoryResult> {
   const modern = modernSessions(ctx)
@@ -140,7 +181,7 @@ export async function readRecentHistory(ctx: Context, sessionId: string, maxMess
 }
 
 /** 生成一次宿主 RPC 调用 id（旧通道用）。 */
-function makeRpcId(): unknown {
+function makeRpcId(): string {
   return typeof globalThis.crypto?.randomUUID === 'function'
     ? globalThis.crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`
