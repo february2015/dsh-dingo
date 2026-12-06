@@ -278,6 +278,23 @@ export function draftTextFrom(value: unknown): string {
 }
 
 /**
+ * 待处理补卡的显示标题：实时标题优先，标记快照只兜底。
+ *
+ * 待处理标记里的 `title` 是"标记那一刻"的快照；会话之后在宿主侧被重命名时，
+ * 清单必须跟着宿主走，否则会出现"改名了但 dingo 清单还是老名字"。会话已
+ * 从清单消失（灰卡）时没有实时标题，才回退到快照。
+ * @param liveTitle - 当前宿主/客户端 store 的实时标题。
+ * @param snapshotTitle - 标记时存下的标题快照。
+ * @returns 展示用标题。
+ */
+export function pendingCardTitle(
+  liveTitle: string | undefined,
+  snapshotTitle: string | undefined,
+): string | undefined {
+  return liveTitle ?? snapshotTitle
+}
+
+/**
  * 读所有会话的草稿（sessionId → 正文）。
  *
  * 只回非空草稿；读不到/坏 JSON 一律跳过——草稿是辅助信息，不能因为它把轮询搞挂。
@@ -1245,7 +1262,7 @@ export function SessionCardRailCompact({ rpc, openSession: openTarget, useSessio
       sessionId,
       status: 'normal',
       workspaceTitle: mark.workspace ?? (info?.cwd ? basename(info.cwd) : undefined),
-      sessionTitle: mark.title ?? info?.displayTitle,
+      sessionTitle: pendingCardTitle(info?.displayTitle, mark.title),
       createdAt: mark.markedAt,
       updatedAt: mark.markedAt,
     })
