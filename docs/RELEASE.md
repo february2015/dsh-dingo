@@ -19,6 +19,9 @@
 > 投一条 `RENAME_PROMPT`，由主 agent 用当前上下文调 `rename_current_session` 写回；回退链保留宿主内
 > `deriveMessages()` 原样前缀追加一问 / `sessionTitle.refresh` / 旧 5 条消息 + `deepseek-v4-flash`）。
 > 2.8.3 已于 2026-12-05 16:40（UTC+8）上架 registry.npmjs.org latest。
+> 2026-12-06 发布 **2.8.4**（待处理补卡标题改为实时标题优先 `pendingCardTitle(live, snapshot)`，修复
+> 宿主重命名后 Dingo 会话清单仍显示旧名）。该版本首次 `npm publish` 只返回 202 并进入「待 2FA 批准」
+> 暂存区，需在 npmjs.com 版本页批准后才上架；批准于 19:36（UTC+8）完成，`latest=2.8.4`。
 > 注意：默认 registry 是 npmmirror（`~/.npmrc`），token 只配在 `//registry.npmjs.org/` 下，
 > 故 `whoami` / `publish` 都必须显式加 `--registry=https://registry.npmjs.org/`。
 > 本文档记录完整发布流程与踩坑，方便后续发版直接照做。
